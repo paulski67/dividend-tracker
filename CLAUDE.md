@@ -19,6 +19,8 @@ Every script must be run **as a module from the project root**: `config/config.i
 .venv\Scripts\python.exe -m analyzers.dividend_safety_analyzer
 .venv\Scripts\python.exe -m analyzers.dividend_safety_analyzer --dry-run   # score + log, save nothing
 .venv\Scripts\python.exe -m analyzers.portfolio_scorecard
+.venv\Scripts\python.exe -m analyzers.weekly_report             # printable HTML report to Google Drive
+.venv\Scripts\python.exe -m analyzers.weekly_report --out <dir> --positions <dir>   # test elsewhere
 .venv\Scripts\python.exe -m utilities.archive_manager backup backups\<dir>     # or: restore
 ```
 
@@ -37,7 +39,7 @@ Only `save_daily_metrics` and `save_monthly_prices` accept ticker args (the latt
 | Wed | first Wednesday of the month: `collectors.save_monthly_prices`; other Wednesdays: `collectors.save_daily_metrics` | `monthly_prices` + `beta_history`, or `daily_metrics` |
 | Fri | `collectors.save_dividend_history` | `dividend_history` |
 | Sat | `collectors.save_free_cash_flow` | `free_cash_flow_metrics` |
-| Sun | `analyzers.dividend_safety_analyzer`, then `analyzers.portfolio_scorecard` | `weekly_scores`, `portfolio_scorecards`, `reports/*.txt` |
+| Sun | `analyzers.dividend_safety_analyzer`, then `analyzers.portfolio_scorecard`, then `analyzers.weekly_report` | `weekly_scores`, `portfolio_scorecards`, `reports/*.txt`, `dividend_report_<date>.html` |
 
 Logs: `logs/pipeline.log` (daily rotation, via `utilities.logger.setup_logger`) and `logs/run_pipeline_<stamp>.log` transcripts.
 
@@ -49,6 +51,7 @@ Logs: `logs/pipeline.log` (daily rotation, via `utilities.logger.setup_logger`) 
 - On an API refusal, collectors stop the whole run rather than burning remaining daily calls. A collector can exit 0 having inserted nothing, so check the data, not exit codes.
 - `dividend_history` records carry `validation_status`; `suspect` ones (e.g. a >2× jump) are excluded from cut detection (`get_recent_dividends(valid_only=True)`).
 - Safety score starts at 100 with deductions per warning (payout ratio vs. `[thresholds]` in config, beta, cut, dividend frozen / growth below `min_dividend_growth`, dividends exceeding TTM free cash flow, negative FCF - softer when capex-driven, except for REITs; banks skip FCF checks); `weekly_scores` is append-only history, `portfolio_scorecards` is one upserted doc per ticker.
+- **Weekly report** (`analyzers/weekly_report.py`, read-only): a two-page printable HTML page written to `[report] report_dir` in config.ini (`G:\My Drive\Dividend Tracker`, synced by Google Drive for Desktop; falls back to `reports/`). Position values come from the newest brokerage export (`PortfolioDownload*.csv`, by its "Generated at" line) in `[report] positions_dir` (`G:\My Drive\Dividend Tracker`, same folder as the report; the owner saves a fresh "divvyDownload" view there every weekend; columns are read by name); without one, dollar amounts and sectors are left out. Sector splits per ticker and target ranges live in `models/sectors.py` (copied from the owner's `sectorPercentage.xlsx`); a held ticker missing there shows as "Unassigned".
 - **All stored timestamps and date buckets are Eastern wall-clock time** (America/New_York, naive datetimes). Use `models.utils.now_local()` / `today_local()`, never `datetime.utcnow()`. Calendar dates from Alpha Vantage (ex-dividend, fiscal dates) are stored as-is.
 
 ## Repo conventions
