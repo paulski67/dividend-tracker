@@ -53,6 +53,7 @@ TICKER_SECTORS = {
     "VZ": {"Communication Services": 1.0},
     "XOM": {"Energy": 1.0},
     # Held but not on the scored watchlist
+    "ANT": {"Technology": 1.0},  # software / IT services
     "SPCX": {"Technology": 1.0},
     "VGT": {"Technology": 1.0},
     "VOO": {"Technology": 1.0},  # as the spreadsheet had it
