@@ -12,7 +12,7 @@ Start by reading CLAUDE.md for the architecture, pipeline schedule and conventio
 
 - Read-only. Do not edit, create or delete files in the repo, and do not commit.
 - Never run a collector (`collectors.*`) or anything that calls Alpha Vantage; the free tier has a tight daily cap. Never import a script to inspect it: scripts run at module level.
-- Never open or print `config/config.ini`; it holds the API key. Use `models.settings` attribute names (from reading `models/settings.py`) if you need to know which settings exist, and never print the API key value.
+- Never open or print `config/secrets.ini`; it holds the API key. `config/config.ini` holds no secrets and may be read. Never print the API key value.
 - You may run read-only MongoDB queries (a short `.venv\Scripts\python.exe -c` script using pymongo against the `dividend_tracker` database) to check for stale, missing, duplicate or suspicious data. Never write to the database. Put any temp scripts in the session scratchpad, not the repo.
 
 ## What to examine, by impact on the owner's decisions
