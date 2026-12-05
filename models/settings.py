@@ -47,8 +47,8 @@ def get_min_dividend_growth():
 
 # Weekly HTML report (analyzers.weekly_report). Both are optional;
 # set them in [report] in config.ini, e.g. a Google Drive folder:
-#   report_dir = G:\My Drive\Dividend Tracker
-#   positions_dir = G:\My Drive\Dividend Tracker
+#   report_dir = G:\My Drive\Important Family Documents\Finance\Dividends\dividend-tracker-rpt
+#   positions_dir = G:\My Drive\Important Family Documents\Finance\Dividends\dividend-tracker-rpt
 def get_report_dir():
 
     return config.get("report", "report_dir", fallback="reports")
@@ -62,3 +62,58 @@ def get_positions_dir():
         "positions_dir",
         fallback=get_report_dir()
     )
+
+
+def get_sector_settings():
+    """Sector targets and per-ticker splits for the weekly report.
+
+    Read from [sector_targets] and [sector_splits] in config.ini, in
+    percent (see the comments there for the format). Returns
+    (targets, splits, problems):
+      targets  - [(sector, low, high)] as fractions, in file order
+      splits   - {TICKER: {sector: weight}}, weights adding up to 1.0
+      problems - readable messages for lines that were skipped
+    A ticker whose line can't be read is left out of splits, so the
+    report shows it as unassigned rather than failing.
+    """
+    # Own parser: sector names must keep their capitals, and the
+    # shared parser lower-cases keys.
+    parser = configparser.ConfigParser()
+    parser.optionxform = str
+    parser.read("config/config.ini")
+
+    targets, problems = [], []
+    if parser.has_section("sector_targets"):
+        for sector, value in parser.items("sector_targets"):
+            try:
+                low, high = (float(x) for x in value.split("-"))
+            except ValueError:
+                problems.append(f"[sector_targets] {sector}: expected 'low - high', got '{value}'")
+                continue
+            targets.append((sector, low / 100, high / 100))
+    known = {s for s, _, _ in targets}
+
+    splits = {}
+    if parser.has_section("sector_splits"):
+        for ticker, value in parser.items("sector_splits"):
+            ticker = ticker.strip().upper()
+            parts = [p.strip() for p in value.split(",") if p.strip()]
+            split, error = {}, None
+            for part in parts:
+                name, _, last = part.rpartition(" ")
+                try:
+                    sector, pct = name.strip(), float(last)
+                except ValueError:
+                    sector, pct = part, 100.0
+                if not sector or sector not in known:
+                    error = f"unknown sector '{sector or part}'"
+                    break
+                split[sector] = split.get(sector, 0.0) + pct
+            if not error and abs(sum(split.values()) - 100) > 0.01:
+                error = f"percents add up to {sum(split.values()):g}, not 100"
+            if error or not split:
+                problems.append(f"[sector_splits] {ticker}: {error or 'empty'}")
+                continue
+            splits[ticker] = {s: pct / 100 for s, pct in split.items()}
+
+    return targets, splits, problems
