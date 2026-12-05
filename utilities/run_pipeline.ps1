@@ -85,6 +85,8 @@ switch ($day)
     "Sunday" {
        & $python -m analyzers.dividend_safety_analyzer
        & $python -m analyzers.portfolio_scorecard
+       # Printable HTML report to [report] report_dir (Google Drive)
+       & $python -m analyzers.weekly_report
     }
 }
 Stop-Transcript

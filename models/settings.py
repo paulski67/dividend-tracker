@@ -43,3 +43,22 @@ def get_min_dividend_growth():
             "min_dividend_growth"
         ]
     )
+
+
+# Weekly HTML report (analyzers.weekly_report). Both are optional;
+# set them in [report] in config.ini, e.g. a Google Drive folder:
+#   report_dir = G:\My Drive\Dividend Tracker
+#   positions_dir = G:\My Drive\Dividend Tracker
+def get_report_dir():
+
+    return config.get("report", "report_dir", fallback="reports")
+
+
+def get_positions_dir():
+    # Where brokerage PortfolioDownload*.csv exports are saved;
+    # defaults to the report folder.
+    return config.get(
+        "report",
+        "positions_dir",
+        fallback=get_report_dir()
+    )
