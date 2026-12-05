@@ -2,7 +2,9 @@ from pymongo import MongoClient
 import configparser
 
 config = configparser.ConfigParser()
-config.read("config/config.ini")   
+# secrets.ini (gitignored) is read second: it holds the API key and the
+# private Drive folder paths, and overrides anything in config.ini.
+config.read(["config/config.ini", "config/secrets.ini"])
 
 def get_health_check_config():
 
@@ -18,7 +20,16 @@ def get_health_check_config():
     }
 
 def get_api_key():
-    return config["api_key"]["alpha_advantage"]
+    # The key lives in config/secrets.ini (gitignored), not config.ini
+    secrets = configparser.ConfigParser()
+    secrets.read("config/secrets.ini")
+    try:
+        return secrets["api_key"]["alpha_advantage"]
+    except KeyError:
+        raise RuntimeError(
+            "Alpha Vantage key missing: copy config/secrets.ini.example "
+            "to config/secrets.ini and fill in [api_key] alpha_advantage"
+        ) from None
 
 def get_max_payout_ratio():
 
@@ -45,10 +56,10 @@ def get_min_dividend_growth():
     )
 
 
-# Weekly HTML report (analyzers.weekly_report). Both are optional;
-# set them in [report] in config.ini, e.g. a Google Drive folder:
-#   report_dir = G:\My Drive\Important Family Documents\Finance\Dividends\dividend-tracker-rpt
-#   positions_dir = G:\My Drive\Important Family Documents\Finance\Dividends\dividend-tracker-rpt
+# Weekly HTML report (analyzers.weekly_report). Both are optional and
+# private, so they go in [report] in config/secrets.ini, e.g.:
+#   report_dir = G:\My Drive\<some folder>
+#   positions_dir = G:\My Drive\<some folder>
 def get_report_dir():
 
     return config.get("report", "report_dir", fallback="reports")

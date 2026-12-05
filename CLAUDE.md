@@ -10,7 +10,7 @@ There is no test suite, linter, or build step.
 
 ## Running things
 
-Every script must be run **as a module from the project root**: `config/config.ini` and `logs/` are opened by relative path.
+Every script must be run **as a module from the project root**: `config/config.ini`, `config/secrets.ini` and `logs/` are opened by relative path.
 
 ```powershell
 .venv\Scripts\python.exe -m utilities.health_check                  # internet + MongoDB + memory check
@@ -45,17 +45,17 @@ Logs: `logs/pipeline.log` (daily rotation, via `utilities.logger.setup_logger`) 
 
 ## Architecture notes
 
-- **`models/`**: shared plumbing. `mongo.get_collection()`, `settings` (reads `config/config.ini`: API key, thresholds), `constants` (collection names, ticker list), `utils.safe_float/safe_int/safe_date` (Alpha Vantage returns `"None"`/`"N/A"` strings), `api_utils.check_api_response()` (detects rate-limit / premium messages, which come back as HTTP 200 with a `Note`/`Information` field).
+- **`models/`**: shared plumbing. `mongo.get_collection()`, `settings` (reads `config/config.ini`: thresholds, report and sector settings; the API key comes from `config/secrets.ini`), `constants` (collection names, ticker list), `utils.safe_float/safe_int/safe_date` (Alpha Vantage returns `"None"`/`"N/A"` strings), `api_utils.check_api_response()` (detects rate-limit / premium messages, which come back as HTTP 200 with a `Note`/`Information` field).
 - **`utilities/dividend_helper.py`**: the domain logic shared by analyzers and collectors: cut detection, growth check, REIT detection (`"REIT"` in `industry`), standard vs. REIT payout ratio (REITs use TTM free cash flow, normalized by `shares_outstanding`).
 - **OVERVIEW went premium on 2026-10-06.** `save_daily_metrics.py` no longer calls it: it derives price from GLOBAL_QUOTE, dividend/share from `dividend_history`, EPS from `income_statements` net income ÷ shares; **sector, industry and shares_outstanding are carried forward** from the last real value (`fundamentals_as_of`). Beta comes from the newest `beta_history` doc, which `save_monthly_prices` calculates from 60 months of TIME_SERIES_MONTHLY_ADJUSTED returns against SPY (falls back to carried forward; `beta_source` says which). Its module docstring has the full field-source map.
 - On an API refusal, collectors stop the whole run rather than burning remaining daily calls. A collector can exit 0 having inserted nothing, so check the data, not exit codes.
 - `dividend_history` records carry `validation_status`; `suspect` ones (e.g. a >2× jump) are excluded from cut detection (`get_recent_dividends(valid_only=True)`).
 - Safety score starts at 100 with deductions per warning (payout ratio vs. `[thresholds]` in config, beta, cut, dividend frozen / growth below `min_dividend_growth`, dividends exceeding TTM free cash flow, negative FCF - softer when capex-driven, except for REITs; banks skip FCF checks); `weekly_scores` is append-only history, `portfolio_scorecards` is one upserted doc per ticker.
-- **Weekly report** (`analyzers/weekly_report.py`, read-only): a two-page printable HTML page written to `[report] report_dir` in config.ini (`G:\My Drive\Important Family Documents\Finance\Dividends\dividend-tracker-rpt`, synced by Google Drive for Desktop; falls back to `reports/`). Position values come from the newest brokerage export (`PortfolioDownload*.csv`, by its "Generated at" line) in `[report] positions_dir` (same folder as the report; the owner saves a fresh "divvyDownload" view there every weekend; columns are read by name); without one, dollar amounts and sectors are left out. Sector target ranges and per-ticker splits live in `[sector_targets]` / `[sector_splits]` in config.ini, in percent (originally from the owner's `sectorPercentage` sheet; read by `settings.get_sector_settings()`); a held ticker missing there, or whose line can't be parsed, shows as "Unassigned" with a note in the report.
+- **Weekly report** (`analyzers/weekly_report.py`, read-only): a two-page printable HTML page written to `[report] report_dir` in config.ini (a Google Drive folder synced by Google Drive for Desktop, set in `config/secrets.ini` because the path is private; falls back to `reports/`). Position values come from the newest brokerage export (`PortfolioDownload*.csv`, by its "Generated at" line) in `[report] positions_dir` (same folder as the report; the owner saves a fresh "divvyDownload" view there every weekend; columns are read by name); without one, dollar amounts and sectors are left out. Sector target ranges and per-ticker splits live in `[sector_targets]` / `[sector_splits]` in config.ini, in percent (originally from the owner's `sectorPercentage` sheet; read by `settings.get_sector_settings()`); a held ticker missing there, or whose line can't be parsed, shows as "Unassigned" with a note in the report.
 - **All stored timestamps and date buckets are Eastern wall-clock time** (America/New_York, naive datetimes). Use `models.utils.now_local()` / `today_local()`, never `datetime.utcnow()`. Calendar dates from Alpha Vantage (ex-dividend, fiscal dates) are stored as-is.
 
 ## Repo conventions
 
-- `config/config.ini` (holds the API key), `notes/`, `logs/`, `backups/`, `archive/`, and `reports/*.txt` are gitignored.
+- `config/config.ini` is checked in (the repo is public: nothing private in it). `config/secrets.ini` (the Alpha Vantage key and the private Drive folder paths; overrides config.ini; template in `secrets.ini.example`), `notes/`, `logs/`, `backups/`, `archive/`, and `reports/*.txt` are gitignored.
 - Work happens on `feature/*` branches merged via PR to `main` on GitHub (`paulski67/dividend-tracker`).
 - Project skill: `.claude/skills/portfolio-check`, a read-only status report of pipeline freshness and portfolio signals.

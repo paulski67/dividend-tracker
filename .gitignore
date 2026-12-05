@@ -36,10 +36,8 @@ reports/*.txt
 # ------------------------
 # Configuration
 # ------------------------
-config/config.ini
-
-# Keep the example config
-!config.ini.example
+# config/config.ini is checked in; only the API key is secret
+config/secrets.ini
 
 # ------------------------
 # API Test Scripts
