@@ -51,6 +51,7 @@ from models.utils import now_local, today_local
 from utilities.logger import setup_logger
 
 CALENDAR_DAYS = 42
+OFF_HIGH_NOTE = 0.20   # mention a watchlist stock this far below its 52-week high
 POSITIONS_STALE_DAYS = 8   # a fresh export is saved every weekend
 STATUS_ORDER = {"WARNING": 0, "CAUTION": 1, "HEALTHY": 2}
 
@@ -196,12 +197,34 @@ def _number(text):
         return None
 
 
+RANGE_RE = re.compile(r"([\d.,]+)\s*-\s*([\d.,]+)")
+
+
+def _range(text):
+    """'190.75 - 302.98' -> (190.75, 302.98); (None, None) if missing."""
+    match = RANGE_RE.search(text or "")
+    if not match:
+        return None, None
+    low, high = _number(match.group(1)), _number(match.group(2))
+    if not low or not high or high < low:
+        return None, None
+    return low, high
+
+
+def off_high(h):
+    """How far the price is below its 52-week high (0.2 = 20%), or None."""
+    if not h or not h.get("high") or not h.get("price"):
+        return None
+    # rounded to a whole percent so the table and the summary agree
+    return round(max(0.0, (h["high"] - h["price"]) / h["high"]), 2)
+
+
 def parse_positions(path):
     """Read one brokerage export. Returns None if it isn't one.
 
     Columns are found by name, so any saved view works as long as it has
     Symbol and Value $. Optional: Qty #, Annual Dividend, Cost/Share,
-    Last Price $, Est. Annual Income.
+    Last Price $, Est. Annual Income, 52-Week Range ("low - high").
     """
     raw = path.read_text(encoding="utf-8-sig", errors="replace")
     lines = raw.splitlines()
@@ -229,7 +252,11 @@ def parse_positions(path):
             income = _number(row.get("Est. Annual Income"))
             if income is None and qty is not None:
                 income = qty * (annual or 0.0)
+            low, high = _range(row.get("52-Week Range"))
             holdings[symbol] = {
+                "price": _number(row.get("Last Price $")),
+                "low": low,
+                "high": high,
                 "value": value,
                 "income": income,
                 "shares": qty,
@@ -365,6 +392,20 @@ def build_actions(scores, health, positions, unassigned, today):
             msg = (f"{h['label']} ({h['schedule']}) is out of date for {who}; "
                    f"last update {_day(h['newest'])}.")
         urgent.append(("warn", _esc(msg) + " Scores may be using old data."))
+
+    if positions is not None:
+        slid = sorted(
+            ((t, off_high(positions["holdings"].get(t))) for t in STOCK_TICKERS),
+            key=lambda x: -(x[1] or 0),
+        )
+        slid = [(t, d) for t, d in slid if d is not None and d >= OFF_HIGH_NOTE]
+        if slid:
+            listed = ", ".join(f"<b>{t}</b> {d * 100:.0f}%" for t, d in slid)
+            notes.append((
+                "warn",
+                f"Well below their 52-week high: {listed}. "
+                "A long slide can come before a dividend cut.",
+            ))
 
     if positions is None:
         notes.append((
@@ -520,6 +561,18 @@ tr.CAUTION td { background: #fffaeb; }
 .flag.ok { color: var(--good); }
 .legend { font-size: 11px; color: var(--text-2); margin-top: 4px; }
 .key { display: inline-block; width: 18px; height: 8px; vertical-align: middle; margin-right: 3px; border-radius: 2px; }
+td.rngcell { white-space: nowrap; }
+.warnings { line-height: 1.25; }
+.rng { position: relative; display: inline-block; width: 38px; height: 10px; vertical-align: middle; }
+.rng-track { position: absolute; left: 0; right: 0; top: 4px; height: 2px; background: #b9c9de; border-radius: 1px; }
+.rng-dot {
+  position: absolute; top: 1px; width: 8px; height: 8px; margin-left: -4px;
+  border-radius: 50%; background: var(--accent-1); border: 1px solid #fff;
+}
+.rng-dot.near, .rng-dot.far { background: var(--warn-bar); }
+.rng-dot.far { background: var(--bad-bar); }
+.rng-pct { display: inline-block; width: 30px; text-align: right; font-size: 11px; color: var(--text-2); }
+.rng-pct.far { color: var(--bad); font-weight: 700; }
 .fresh { display: grid; grid-template-columns: repeat(2, 1fr); gap: 2px 16px; }
 footer { margin-top: 14px; font-size: 11px; color: var(--text-2); border-top: 1px solid var(--rule); padding-top: 4px; }
 .page-break { break-before: page; }
@@ -532,8 +585,25 @@ footer { margin-top: 14px; font-size: 11px; color: var(--text-2); border-top: 1p
   main { max-width: none; }
   h2 { break-after: avoid; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  th, td { padding-top: 2px; padding-bottom: 2px; }
+  .warnings { font-size: 10px; }
+  .tiles { margin-bottom: -4px; }
 }
 """
+
+
+def range_cell(h):
+    """Tiny low-high track with a dot at today's price, plus % below the high."""
+    if not h.get("high") or not h.get("price"):
+        return "<span class='muted'>—</span>"
+    span = h["high"] - h["low"]
+    pos = 100.0 if span <= 0 else min(max((h["price"] - h["low"]) / span * 100, 0), 100)
+    down = off_high(h)
+    cls = "far" if down >= OFF_HIGH_NOTE else "near" if down >= 0.10 else ""
+    tip = f"52-week {h['low']:.2f} - {h['high']:.2f}, now {h['price']:.2f}"
+    return (f"<span class='rng' title='{_esc(tip)}'><span class='rng-track'></span>"
+            f"<span class='rng-dot {cls}' style='left:{pos:.0f}%'></span></span>"
+            f"<span class='rng-pct {cls}'>−{down * 100:.0f}%</span>")
 
 
 def tile(label, value, note=""):
@@ -615,7 +685,7 @@ def render(data):
     w("<tr><th>Ticker</th><th class='num'>Score</th><th class='num'>Chg</th><th>Status</th>"
       "<th class='num'>Payout</th><th class='num'>Yield</th><th class='num'>Beta</th>")
     if positions:
-        w("<th class='num'>Value</th><th class='num'>% acct</th>")
+        w("<th class='num'>Value</th><th class='num'>% acct</th><th>52-wk range</th>")
     w("<th>Warnings</th></tr>")
     for r in scores:
         t = r["ticker"]
@@ -641,14 +711,16 @@ def render(data):
             h = holdings.get(t)
             if h:
                 w(f"<td class='num'>{_money(h['value'])}</td>"
-                  f"<td class='num'>{_pct(h['value'] / total if total else None)}</td>")
+                  f"<td class='num'>{_pct(h['value'] / total if total else None)}</td>"
+                  f"<td class='rngcell'>{range_cell(h)}</td>")
             else:
-                w("<td class='num muted'>not held</td><td></td>")
+                w("<td class='num muted'>not held</td><td></td><td></td>")
         w(f"<td class='warnings'>{_esc(', '.join(r['warnings'])) or '—'}</td></tr>")
     w("</table></div>")
     w("<p class='legend'>● Healthy (80+) &nbsp; ▲ Caution &nbsp; ■ Warning · "
       "Payout = dividends ÷ earnings; * REITs use dividends ÷ free cash flow · "
-      "Chg = score change since last week.")
+      "Chg = score change since last week · 52-wk range: dot = today's price "
+      "between the year's low and high, % = below the high.")
     others = sorted(s for s in holdings if s not in STOCK_TICKERS)
     if others:
         listed = ", ".join(f"{s} {_money(holdings[s]['value'])}" for s in others)
