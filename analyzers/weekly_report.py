@@ -18,7 +18,7 @@ Sections:
   2. Holdings - every watchlist ticker, worst score first.
   3. Payout calendar - ex-dividend and payment dates in the next 6 weeks.
   4. Sector allocation - each sector's share of the account against its
-     target range (models/sectors.py).
+     target range ([sector_targets] / [sector_splits] in config.ini).
 
 Position values come from the newest brokerage export
 (PortfolioDownload*.csv, the "sectorPercentageDownload" view) in
@@ -45,8 +45,7 @@ from models.constants import (
     WEEKLY_SCORES_COLLECTION,
 )
 from models.mongo import get_collection
-from models.sectors import SECTOR_TARGETS, TICKER_SECTORS
-from models.settings import get_positions_dir, get_report_dir
+from models.settings import get_positions_dir, get_report_dir, get_sector_settings
 from models.utils import now_local, today_local
 from utilities.logger import setup_logger
 
@@ -54,6 +53,8 @@ CALENDAR_DAYS = 42
 OFF_HIGH_NOTE = 0.20   # mention a watchlist stock this far below its 52-week high
 POSITIONS_STALE_DAYS = 8   # a fresh export is saved every weekend
 STATUS_ORDER = {"WARNING": 0, "CAUTION": 1, "HEALTHY": 2}
+# Sector targets and splits, from [sector_targets] / [sector_splits] in config.ini
+SECTOR_TARGETS, TICKER_SECTORS, SECTOR_PROBLEMS = get_sector_settings()
 
 # What each collection is and how stale is too stale on a Sunday.
 # max_age_days = schedule gap + 1 day of grace.
@@ -427,8 +428,10 @@ def build_actions(scores, health, positions, unassigned, today):
                 "warn",
                 f"{_esc(', '.join(unassigned))} "
                 f"{'has' if len(unassigned) == 1 else 'have'} no sector yet; "
-                "add to models/sectors.py.",
+                "add to [sector_splits] in config.ini.",
             ))
+        for problem in SECTOR_PROBLEMS:
+            notes.append(("warn", "Sector setting skipped: " + _esc(problem) + "."))
     return urgent, notes
 
 
@@ -792,7 +795,7 @@ def render(data):
           "&nbsp; <span class='key' style='background:var(--warn-bar)'></span>outside range "
           "&nbsp; <span class='key' style='background:var(--band);border:1px dashed var(--text-2)'></span>"
           "target range · Split holdings (e.g. ABBV 80% Health Care / 20% Consumer Non-Cyclicals) "
-          f"are set in models/sectors.py · Source: {_esc(positions['file'])}, "
+          f"are set in config.ini · Source: {_esc(positions['file'])}, "
           f"generated {positions['generated']:%b} {positions['generated'].day}.</p>")
 
     # ---- footer -----------------------------------------------------
@@ -832,6 +835,9 @@ def main():
     scores = load_scores()
     scored_at = max((r["run_date"] for r in scores if r.get("run_date")), default=None)
     week_of = scored_at or now
+
+    for problem in SECTOR_PROBLEMS:
+        logging.warning(f"Sector setting skipped: {problem}")
 
     positions = load_positions(args.positions or get_positions_dir())
     if positions:
