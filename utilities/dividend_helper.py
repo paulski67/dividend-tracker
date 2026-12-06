@@ -333,44 +333,54 @@ def calc_standard_payout_ratio(
     )                    
                     
 # Get the trailing twelve months of dividends paid, per share.
-# Uses a date window rather than a fixed record count (e.g. "last
-# 4") because that assumes quarterly payments - a monthly payer
-# like O (Realty Income) would only get ~4 months counted instead
-# of a true annual total. A ~370 day window covers a full year
-# for any payment frequency, with a small buffer for date drift.
+#
+# Counts one year of payments ending at the most recent ex-dividend
+# date that has already passed:
+#   - Announced future payments are left out. Counting them (with a
+#     window reaching back 370 days from today) caught 13 monthly
+#     payments for O or 5 quarterly ones for IRM in some weeks.
+#   - The year is anchored on the latest paid ex-date and is 350 days
+#     long, so a payment from the same period a year earlier is left
+#     out even when ex-dates drift by up to ~2 weeks year to year,
+#     while monthly, quarterly, semi-annual and annual payers all get
+#     exactly one year of payments.
+# Returns None if nothing has been paid in the last 370 days (e.g. a
+# suspended dividend).
 def get_annual_dividends_paid(
     ticker
 ):
 
-    cutoff = (
-        now_local() -
-        timedelta(days=370)
-    )
+    now = now_local()
 
-    dividends = list(
+    paid = list(
         dividend_history.find(
             {
                 "ticker": ticker,
                 "validation_status": "valid",
                 "ex_dividend_date": {
-                    "$gte": cutoff
+                    "$lte": now
                 }
             }
+        ).sort(
+            "ex_dividend_date",
+            -1
         )
     )
 
-    if not dividends:
-
+    if not paid:
         return None
 
+    latest = paid[0]["ex_dividend_date"]
+
+    if latest < now - timedelta(days=370):
+        return None
+
+    year_start = latest - timedelta(days=350)
+
     total = sum(
-
-        dividend.get(
-            "amount",
-            0
-        )
-
-        for dividend in dividends
+        dividend.get("amount", 0)
+        for dividend in paid
+        if dividend["ex_dividend_date"] > year_start
     )
 
     return round(
