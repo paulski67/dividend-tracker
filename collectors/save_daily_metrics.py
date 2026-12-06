@@ -19,9 +19,15 @@ Where each field now comes from:
     beta                   newest beta_history document (calculated monthly
                            by save_monthly_prices); falls back to the last
                            stored beta ("beta_source" says which)
-    shares_outstanding,    carried forward from the ticker's most recent
-    sector, industry       daily metrics document; "fundamentals_as_of"
-                           records the date those values were last real
+    shares_outstanding     newest quarter's commonStockSharesOutstanding in
+                           balance_sheets (loaded monthly by
+                           save_balance_sheet); falls back to the last stored
+                           value ("shares_source" says which; "shares_as_of"
+                           is the quarter-end date of the figure)
+    sector, industry       TICKER_PROFILES in models/constants.py; a ticker
+                           missing there carries forward its last stored values
+    fundamentals_as_of     date the shares figure is from (quarter end), or
+                           the date carried-forward values were last real
 
 Note: eps here is net income / shares outstanding. OVERVIEW reported diluted
 EPS, which uses a slightly larger share count, so this figure runs a little
@@ -51,6 +57,8 @@ from models.constants import (
     STOCK_TICKERS,
     DAILY_METRICS_COLLECTION,
     BETA_COLLECTION,
+    BALANCE_SHEETS_COLLECTION,
+    TICKER_PROFILES,
     THROTTLE_SECONDS
 )
 from utilities.dividend_helper import (
@@ -93,6 +101,11 @@ collection = get_collection(DAILY_METRICS_COLLECTION)
 dividend_history = get_collection("dividend_history")
 income_statements = get_collection("income_statements")
 beta_history = get_collection(BETA_COLLECTION)
+balance_sheets = get_collection(BALANCE_SHEETS_COLLECTION)
+
+# A quarter-to-quarter share count change bigger than this is logged as
+# a warning: a stock split, a big merger, or an Alpha Vantage data error
+SHARES_CHANGE_WARNING = 0.25
 
 # =========================================================
 # HELPERS
@@ -266,6 +279,37 @@ def get_last_fundamentals(ticker):
     )
 
 
+def get_latest_shares(ticker):
+    """
+    (shares outstanding, quarter-end date) from the newest quarter in
+    balance_sheets that reports commonStockSharesOutstanding, or
+    (None, None).
+    """
+
+    sheet = balance_sheets.find_one({"ticker": ticker})
+
+    if not sheet:
+        return None, None
+
+    quarters = sorted(
+        (
+            q for q in (sheet.get("quarterly_reports") or [])
+            if q.get("fiscalDateEnding") is not None
+            and q.get("commonStockSharesOutstanding")
+        ),
+        key=lambda q: q["fiscalDateEnding"],
+        reverse=True
+    )
+
+    if not quarters:
+        return None, None
+
+    return (
+        quarters[0]["commonStockSharesOutstanding"],
+        quarters[0]["fiscalDateEnding"]
+    )
+
+
 def get_latest_beta(ticker):
     """
     Newest beta calculated by save_monthly_prices, or None.
@@ -346,19 +390,53 @@ for ticker in tickers:
             dividend_yield = round(dividend_per_share / price, 4)
 
         # -----------------------------------------------------
-        # FUNDAMENTALS (carried forward)
+        # FUNDAMENTALS (balance sheet + constants, else carried forward)
         # -----------------------------------------------------
 
         previous = get_last_fundamentals(ticker) or {}
 
-        if not previous:
-            logging.warning(f"{ticker}: no earlier metrics to carry forward")
-
-        shares_outstanding = previous.get("shares_outstanding")
-
-        fundamentals_as_of = (
+        carried_as_of = (
             previous.get("fundamentals_as_of") or previous.get("date")
         )
+
+        shares_outstanding, shares_as_of = get_latest_shares(ticker)
+        shares_source = "balance_sheets"
+
+        if shares_outstanding is None:
+            shares_outstanding = previous.get("shares_outstanding")
+            shares_as_of = previous.get("shares_as_of") or carried_as_of
+            shares_source = "carried_forward"
+            logging.warning(
+                f"{ticker}: no balance sheet shares on file - "
+                f"carrying forward {shares_outstanding}"
+            )
+
+        old_shares = previous.get("shares_outstanding")
+
+        if (
+            shares_outstanding and old_shares
+            and abs(shares_outstanding / old_shares - 1) > SHARES_CHANGE_WARNING
+        ):
+            logging.warning(
+                f"{ticker}: shares outstanding changed from {old_shares} "
+                f"to {shares_outstanding} - check for a split or data error"
+            )
+
+        fundamentals_as_of = (
+            shares_as_of if shares_source == "balance_sheets"
+            else carried_as_of
+        )
+
+        sector, industry = TICKER_PROFILES.get(
+            ticker,
+            (previous.get("sector"), previous.get("industry"))
+        )
+
+        if not sector or not industry:
+            logging.warning(
+                f"{ticker}: no sector/industry - add it to TICKER_PROFILES "
+                f"in models/constants.py (needed for REIT and bank checks)"
+            )
 
         # -----------------------------------------------------
         # BETA (calculated monthly, else carried forward)
@@ -372,7 +450,7 @@ for ticker in tickers:
             beta_source = "beta_history"
         else:
             beta = previous.get("beta")
-            beta_as_of = fundamentals_as_of
+            beta_as_of = previous.get("beta_as_of") or carried_as_of
             beta_source = "carried_forward"
 
         # -----------------------------------------------------
@@ -403,6 +481,7 @@ for ticker in tickers:
         logging.info(
             f"\tPrice={price}\n"
             f"\t\t\t\tDividendPerShare={dividend_per_share}\n"
+            f"\t\t\t\tShares={shares_outstanding} ({shares_source}, {shares_as_of})\n"
             f"\t\t\t\tEPS={eps} ({eps_source}, through {eps_through})\n"
             f"\t\t\t\tBeta={beta} ({beta_source})\n"
             f"\t\t\t\tPayoutRatio={payout_ratio}"
@@ -442,14 +521,16 @@ for ticker in tickers:
 
             # shares outstanding
             "shares_outstanding": shares_outstanding,
+            "shares_source": shares_source,
+            "shares_as_of": shares_as_of,
 
             # metadata
-            "sector": previous.get("sector"),
-            "industry": previous.get("industry"),
+            "sector": sector,
+            "industry": industry,
 
             # bookkeeping
             "source": "alphavantage",
-            "method": "quote_plus_carry_forward",
+            "method": "quote_plus_stored_fundamentals",
             "fundamentals_as_of": fundamentals_as_of,
             "created_at": now_local()
         }
