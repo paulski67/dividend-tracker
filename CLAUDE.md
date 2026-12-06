@@ -30,7 +30,7 @@ Only `save_daily_metrics` and `save_monthly_prices` accept ticker args (the latt
 
 ## Pipeline
 
-`utilities/run_pipeline.ps1` runs nightly ~7pm local via Task Scheduler (`utilities/dividend-tracker.xml`). It runs the health check, then one job per weekday:
+`utilities/run_pipeline.ps1` runs via Task Scheduler (task `\Dividends\dividend-tracker`, exported to `utilities/dividend-tracker.xml`) at 7pm Mon–Sat and 7am Sunday, so the weekly report is ready Sunday morning. It runs the health check, then one job per weekday:
 
 | Day | Job | Writes to |
 |---|---|---|
