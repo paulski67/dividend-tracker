@@ -218,6 +218,9 @@ def daily_metrics_details(now):
         "beta_carried_forward": sorted(
             d["ticker"] for d in docs if d.get("beta_source") != "beta_history"
         ),
+        "shares_carried_forward": sorted(
+            d["ticker"] for d in docs if d.get("shares_source") != "balance_sheets"
+        ),
     }
 
 

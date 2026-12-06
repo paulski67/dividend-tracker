@@ -3,11 +3,7 @@
 ## Open
 - [ ] Add dividend yield threshold warning (flag high yield vs. historical avg or absolute >6-7%)
 - [ ] Weight negative EPS as its own warning, not just "missing payout ratio" (ties into income statement work)
-- [ ] Replace frozen shares_outstanding (stuck at 2026-10-01 OVERVIEW values) - start after feature/monthly-beta merges
-  - New monthly `collectors.save_balance_sheet`: BALANCE_SHEET `commonStockSharesOutstanding`, latest quarter per ticker (confirmed free 2026-11-15; sample in notes/call2BALANCE_SHEET-ABT.txt)
-  - Schedule on one Tue-Thu daily_metrics night per month (no spare API night)
-  - `save_daily_metrics` reads shares from it instead of carrying forward
-  - Hard-code sector/industry per ticker in `models/constants.py` so new tickers (e.g. SBAC) get REIT detection
+- [ ] Verify the first live balance sheet runs: Wed 2026-12-09 `save_balance_sheet` should fill `balance_sheets` for all 22 tickers; Thu 2026-12-10 `daily_metrics` should show `shares_source` "balance_sheets" (no "shares outstanding changed" warnings expected)
 - [ ] Score REIT payout against operating cash flow (~AFFO) instead of free cash flow (deferred 2026-11-02)
   - Alpha Vantage counts REIT property acquisitions as capex: O's Jun-2026 quarter showed $1.96B "capex" (normal ~$30-50M), pushing its payout to 158% and score to WARNING; dividends vs OCF are ~72%
   - IRM's "Negative free cash flow" is likely the same cause (data-centre build)
@@ -24,10 +20,12 @@
     - Backup from 2026-08-16 misses `beta_history`/`monthly_prices`
     - False-cut paths: specials under 2×, a frequency change, the `safe_float` default of 0.0
     - No timeouts on `requests` calls
-    - `utilities/dividend-tracker.xml` out of sync with the live task (`WakeToRun`)
     - MMM Q2-2026 FCF `dividend_payout` looks like an Alpha Vantage data error
 
 ## Done
+- [x] Replaced frozen shares_outstanding with a monthly `collectors.save_balance_sheet` (second Wednesday; BALANCE_SHEET `commonStockSharesOutstanding`); sector/industry hard-coded in `TICKER_PROFILES` (2026-12-06)
+- [x] Verified monthly beta end to end: Dec 2 calculation matched an independent recompute; Sunday scoring uses it (2026-12-06)
+- [x] `utilities/dividend-tracker.xml` re-exported from the live task (Sunday 7am schedule) (2026-12-06)
 - [x] Turned off Task Scheduler catch-up runs (`StartWhenAvailable`) in the registered task and `utilities/dividend-tracker.xml` (2026-11-30)
   - On 2026-11-28 the PC slept Thu-Sat; the catch-up ran at 12:16 Sat, but `run_pipeline.ps1` picks the job by current weekday, so it ran Saturday's cash-flow job (not Friday's missed dividend history), and the 7pm run then hit the API limit
   - Catch-ups can't recover a missed job, they only spend the day's quota early; missed jobs get rerun by hand

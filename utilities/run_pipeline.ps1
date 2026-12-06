@@ -60,10 +60,14 @@ switch ($day)
     }
 
     # Rotating night: first Wednesday of the month collects monthly
-    # prices and recalculates beta; other Wednesdays collect prices.
+    # prices and recalculates beta; second Wednesday loads balance
+    # sheets (shares outstanding); other Wednesdays collect prices.
     "Wednesday" {
        if ($localNow.Day -le 7) {
           & $python -m collectors.save_monthly_prices
+       }
+       elseif ($localNow.Day -le 14) {
+          & $python -m collectors.save_balance_sheet
        }
        else {
           & $python -m collectors.save_daily_metrics
