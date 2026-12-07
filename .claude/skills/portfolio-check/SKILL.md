@@ -52,6 +52,7 @@ All run from `utilities\run_pipeline.ps1` via Task Scheduler, around 7pm local t
 
 **`portfolio`**:
 - `dividend_cuts`: **always lead with these.** A cut is Paul's sell signal.
+- `dividend_payments_overdue`: lead with these too. No payment on the ticker's usual schedule and none announced, which is how a suspended dividend shows up (it never registers as a cut).
 - `holdings_worst_first`: score, `score_change` versus the previous weekly run, and `new_warnings` (warnings that weren't there last week).
 - `upcoming_payouts`: declared payments in the next 45 days.
 - `data_quality`: bad values in stored scores (for example, beta stored as a non-number).

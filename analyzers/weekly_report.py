@@ -53,6 +53,8 @@ CALENDAR_DAYS = 42
 OFF_HIGH_NOTE = 0.20   # mention a watchlist stock this far below its 52-week high
 POSITIONS_STALE_DAYS = 8   # a fresh export is saved every weekend
 STATUS_ORDER = {"WARNING": 0, "CAUTION": 1, "HEALTHY": 2}
+# Warnings that get their own urgent line instead of a "new warning" note
+URGENT_WARNINGS = {"Dividend cut detected", "Dividend payment overdue"}
 # Sector targets and splits, from [sector_targets] / [sector_splits] in config.ini
 SECTOR_TARGETS, TICKER_SECTORS, SECTOR_PROBLEMS = get_sector_settings()
 
@@ -348,6 +350,13 @@ def build_actions(scores, health, positions, unassigned, today):
                 f"<b>{r['ticker']}: dividend cut detected.</b> "
                 f"This is your sell signal; check the announcement.",
             ))
+        if "Dividend payment overdue" in r["warnings"]:
+            urgent.append((
+                "bad",
+                f"<b>{r['ticker']}: dividend payment overdue.</b> "
+                f"No payment on its usual schedule and none announced; "
+                f"check whether the dividend was suspended.",
+            ))
 
     for r in scores:
         if r.get("missing"):
@@ -372,8 +381,8 @@ def build_actions(scores, health, positions, unassigned, today):
                 "bad",
                 f"<b>{t}</b> new warning: "
                 + _esc(", ".join(w for w in r["new_warnings"]
-                                 if w != "Dividend cut detected") or
-                       "dividend cut") + ".",
+                                 if w not in URGENT_WARNINGS) or
+                       "dividend cut or missed payment") + ".",
             ))
         if r["cleared_warnings"]:
             notes.append((

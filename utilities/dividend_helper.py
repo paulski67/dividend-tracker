@@ -387,3 +387,103 @@ def get_annual_dividends_paid(
         total,
         4
     )    
+
+# =========================================
+# Overdue Dividend (suspension check)
+# =========================================
+# Cut detection compares payments that have arrived, so a company
+# that simply stops paying never shows up as a cut. This flags a
+# ticker whose next payment is well past its usual schedule:
+#   - usual gap = median days between the last (up to 9) paid
+#     ex-dates, so monthly, quarterly, semi-annual and annual payers
+#     all work; quarterly ex-dates drift between ~77 and ~105 days
+#   - overdue once 1.5x the usual gap has passed since the latest
+#     paid ex-date (~137 days for quarterly, ~46 for monthly)
+#   - an announced (future-dated) payment means it isn't overdue
+#   - skipped when dividend_history hasn't been refreshed for this
+#     ticker in OVERDUE_FRESHNESS_DAYS, so a broken Friday collector
+#     doesn't look like a suspension (the weekly report flags stale
+#     data separately)
+# Needs at least three paid dividends to know the schedule.
+#
+# Returns None if not overdue, else a dict:
+#   last_ex_date, usual_gap_days, days_since, expected_by
+
+OVERDUE_GAP_MULTIPLE = 1.5
+OVERDUE_FRESHNESS_DAYS = 14
+
+
+def get_overdue_dividend(
+    ticker,
+    now=None
+):
+
+    now = now or now_local()
+
+    records = list(
+        dividend_history.find(
+            {
+                "ticker": ticker,
+                "validation_status": "valid"
+            }
+        ).sort(
+            "ex_dividend_date",
+            -1
+        ).limit(12)
+    )
+
+    if not records:
+        return None
+
+    # A declared payment that hasn't gone ex yet
+    if records[0]["ex_dividend_date"] > now:
+        return None
+
+    newest_refresh = max(
+        (r.get("updated_at") or r.get("created_at")
+         for r in records
+         if r.get("updated_at") or r.get("created_at")),
+        default=None
+    )
+
+    if (
+        newest_refresh is None
+        or newest_refresh < now - timedelta(days=OVERDUE_FRESHNESS_DAYS)
+    ):
+        return None
+
+    paid = [
+        r["ex_dividend_date"]
+        for r in records[:9]
+    ]
+
+    if len(paid) < 3:
+        return None
+
+    gaps = sorted(
+        (paid[i] - paid[i + 1]).days
+        for i in range(len(paid) - 1)
+    )
+
+    middle = len(gaps) // 2
+
+    usual_gap = (
+        gaps[middle]
+        if len(gaps) % 2
+        else (gaps[middle - 1] + gaps[middle]) / 2
+    )
+
+    if usual_gap <= 0:
+        return None
+
+    days_since = (now - paid[0]).days
+
+    if days_since <= usual_gap * OVERDUE_GAP_MULTIPLE:
+        return None
+
+    return {
+        "last_ex_date": paid[0],
+        "usual_gap_days": usual_gap,
+        "days_since": days_since,
+        "expected_by": paid[0] + timedelta(days=usual_gap)
+    }

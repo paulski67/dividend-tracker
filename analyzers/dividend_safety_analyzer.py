@@ -12,7 +12,8 @@ from utilities.dividend_helper import (
     calc_reit_payout_ratio,
     get_dividend_growth_1y,
     is_bank,
-    get_ttm_cash_flow
+    get_ttm_cash_flow,
+    get_overdue_dividend
 )
 from models.mongo import get_collection
 from models.utils import safe_float, now_local
@@ -366,6 +367,10 @@ def calculate_score(ticker):
         ticker
     )
 
+    overdue = get_overdue_dividend(
+        ticker
+    )
+
     if not dividends:
 
         score -= 25
@@ -393,12 +398,34 @@ def calculate_score(ticker):
             )
 
         # ---------------------------------
+        # Overdue Dividend
+        # ---------------------------------
+        # A suspended dividend never shows up as a cut (no smaller
+        # payment arrives), so a payment well past its usual
+        # schedule with nothing announced counts the same as a cut.
+
+        if overdue:
+
+            score -= 40
+
+            warnings.append(
+                "Dividend payment overdue"
+            )
+
+            logging.warning(
+                f"{ticker}: no dividend since "
+                f"{overdue['last_ex_date']:%Y-%m-%d} "
+                f"({overdue['days_since']} days; usually every "
+                f"{overdue['usual_gap_days']:g} days)"
+            )
+
+        # ---------------------------------
         # Dividend Growth
         # ---------------------------------
         # Latest payment vs. the one a year earlier. Skipped after
-        # a cut - the cut warning already covers it.
+        # a cut or a missed payment - that warning already covers it.
 
-        if not cut and dividend_growth_1y is not None:
+        if not cut and not overdue and dividend_growth_1y is not None:
 
             if dividend_growth_1y <= 0:
 
@@ -458,6 +485,9 @@ def calculate_score(ticker):
         "dividend_growth_1y": dividend_growth_1y,
         "fcf_payout_ratio": fcf_payout_ratio,
         "capex_to_ocf": capex_to_ocf,
+        "last_paid_ex_date_if_overdue": (
+            overdue["last_ex_date"] if overdue else None
+        ),
         "score": score,
         "status": status,
         "warnings": warnings
@@ -506,6 +536,8 @@ for ticker in STOCK_TICKERS:
         "dividend_growth_1y": result.get("dividend_growth_1y"),
         "fcf_payout_ratio": result.get("fcf_payout_ratio"),
         "capex_to_ocf": result.get("capex_to_ocf"),
+        "last_paid_ex_date_if_overdue":
+            result.get("last_paid_ex_date_if_overdue"),
         "run_date": now_local()
     }
 
