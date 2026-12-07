@@ -10,7 +10,7 @@
   - Do it on a feature branch and compare with `--dry-run` first
 - [ ] Prioritize the 2026-11-09 adversarial review findings (after Dec 6 beta checks); verify each against current code first, since line numbers weren't checked
   - Top three:
-    1. A suspended dividend never registers as a cut (no overdue-payment check)
+    1. ~~A suspended dividend never registers as a cut~~ (done 2026-12-06)
     2. The scorecard report omits status/warnings; a cut only drops a score to 60/"D"; `STATUS_CUT` is unused
     3. One bad ticker (KeyError on a no-metrics result, `None.upper()` on a null industry) crashes the Sunday analyzer, and `portfolio_scorecard` then reports stale scores
   - Others:
@@ -23,6 +23,7 @@
     - MMM Q2-2026 FCF `dividend_payout` looks like an Alpha Vantage data error
 
 ## Done
+- [x] Overdue-payment check: a ticker with nothing paid or announced within 1.5x its usual gap between ex-dates gets "Dividend payment overdue" (-40, same as a cut) and an urgent line in the weekly report (2026-12-06)
 - [x] Replaced frozen shares_outstanding with a monthly `collectors.save_balance_sheet` (second Wednesday; BALANCE_SHEET `commonStockSharesOutstanding`); sector/industry hard-coded in `TICKER_PROFILES` (2026-12-06)
 - [x] Verified monthly beta end to end: Dec 2 calculation matched an independent recompute; Sunday scoring uses it (2026-12-06)
 - [x] `utilities/dividend-tracker.xml` re-exported from the live task (Sunday 7am schedule) (2026-12-06)

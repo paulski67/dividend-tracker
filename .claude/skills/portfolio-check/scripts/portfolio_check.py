@@ -274,6 +274,7 @@ def portfolio_section(now):
     holdings.sort(key=lambda h: (h.get("score") is None, h.get("score") or 0))
 
     cuts = [h["ticker"] for h in holdings if "Dividend cut detected" in h.get("warnings", [])]
+    overdue = [h["ticker"] for h in holdings if "Dividend payment overdue" in h.get("warnings", [])]
     by_status = Counter(h.get("status") for h in holdings)
 
     # Declared payouts coming up (payment_date in the future)
@@ -294,6 +295,7 @@ def portfolio_section(now):
 
     return {
         "dividend_cuts": cuts,
+        "dividend_payments_overdue": overdue,
         "status_counts": dict(by_status),
         "holdings_worst_first": holdings,
         "upcoming_payouts": upcoming,
