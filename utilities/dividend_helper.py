@@ -176,7 +176,7 @@ def get_latest_ex_dividend_date(ticker):
 def is_reit(daily_metrics):
 
     industry = (
-        daily_metrics.get("industry", "")
+        (daily_metrics.get("industry") or "")
         .upper().strip()
     )
 
@@ -189,7 +189,7 @@ def is_reit(daily_metrics):
 def is_bank(daily_metrics):
 
     industry = (
-        daily_metrics.get("industry", "")
+        (daily_metrics.get("industry") or "")
         .upper().strip()
     )
 

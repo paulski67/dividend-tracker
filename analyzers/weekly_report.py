@@ -106,9 +106,23 @@ def load_scores():
             "dividend_yield": cur.get("dividend_yield"),
             "beta": cur.get("beta"),
             "run_date": cur.get("run_date"),
+            "error": cur.get("status") == "ERROR",
         })
+    # A ticker the newest analyzer run did not reach still has last
+    # week's score, which is only 7 days old and so passes the
+    # pipeline age check. Compare against the newest run instead.
+    newest_run = max(
+        (r["run_date"] for r in rows if isinstance(r.get("run_date"), datetime)),
+        default=None,
+    )
+    for r in rows:
+        when = r.get("run_date")
+        r["not_rescored"] = (
+            newest_run is not None and isinstance(when, datetime)
+            and newest_run - when > timedelta(hours=12)
+        )
     rows.sort(key=lambda r: (
-        not r.get("missing"),
+        not (r.get("missing") or r.get("error")),
         r.get("score") if isinstance(r.get("score"), (int, float)) else 999,
         r["ticker"],
     ))
@@ -344,6 +358,19 @@ def build_actions(scores, health, positions, unassigned, today):
         if r.get("missing"):
             urgent.append(("bad", f"<b>{r['ticker']}</b> has no safety score."))
             continue
+        if r["error"]:
+            urgent.append((
+                "bad",
+                f"<b>{r['ticker']}</b> could not be scored this week: "
+                + _esc("; ".join(r["warnings"]) or "unknown error") + ".",
+            ))
+            continue
+        if r["not_rescored"]:
+            urgent.append((
+                "warn",
+                f"<b>{r['ticker']}</b> was not rescored in the latest run; "
+                f"its score is from {_day(r['run_date'])}.",
+            ))
         if "Dividend cut detected" in r["warnings"]:
             urgent.append((
                 "bad",
@@ -359,12 +386,13 @@ def build_actions(scores, health, positions, unassigned, today):
             ))
 
     for r in scores:
-        if r.get("missing"):
+        if r.get("missing") or r["error"]:
             continue
         t = r["ticker"]
         before, after = r.get("prev_status"), r.get("status")
         if before and after and before != after:
-            worse = STATUS_ORDER.get(after, 9) < STATUS_ORDER.get(before, 9)
+            # an unknown status (ERROR last week) counts as worst
+            worse = STATUS_ORDER.get(after, -1) < STATUS_ORDER.get(before, -1)
             notes.append((
                 "bad" if worse else "good",
                 f"<b>{t}</b> moved from {_esc(before.title())} to "
@@ -703,6 +731,10 @@ def render(data):
         t = r["ticker"]
         if r.get("missing"):
             w(f"<tr><td><b>{t}</b></td><td colspan='9' class='muted'>no score</td></tr>")
+            continue
+        if r["error"]:
+            w(f"<tr><td><b>{t}</b></td><td colspan='9' class='muted'>could not be scored: "
+              f"{_esc('; '.join(r['warnings']))}</td></tr>")
             continue
         chg = r["change"]
         chg_html = ("<span class='muted'>—</span>" if not chg else

@@ -67,9 +67,14 @@ for ticker in STOCK_TICKERS:
 
         continue
 
-    score = latest_score.get("score", 0)
+    score = latest_score.get("score")
 
-    if score >= 90:
+    # The analyzer saves score None (status ERROR) for a ticker
+    # it could not score
+    if score is None:
+        grade = "-"
+
+    elif score >= 90:
         grade = "A"
 
     elif score >= 80:
