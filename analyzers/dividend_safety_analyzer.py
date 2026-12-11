@@ -99,6 +99,20 @@ def get_latest_daily_metrics(ticker):
 
 # -----------------------------------------
 
+def error_result(ticker, message):
+    """
+    A ticker that could not be scored. It is still saved to
+    weekly_scores (status ERROR, no score) so the report shows
+    the failure instead of last week's score.
+    """
+
+    return {
+        "ticker": ticker,
+        "score": None,
+        "status": "ERROR",
+        "warnings": [message]
+    }
+
 # =========================================
 # Main Scoring Function
 # =========================================
@@ -119,14 +133,10 @@ def calculate_score(ticker):
 
     if not metrics:
 
-        return {
-            "ticker": ticker,
-            "score": 0,
-            "status": "ERROR",
-            "warnings": [
-                "No daily metrics found"
-            ]
-        }
+        return error_result(
+            ticker,
+            "No daily metrics found"
+        )
 
     # -------------------------------------
     # Free Cash Flow (trailing twelve months)
@@ -505,21 +515,27 @@ results = []
 
 for ticker in STOCK_TICKERS:
 
-    result = calculate_score(
-        ticker
-    )
+    # One ticker's bad data must not stop the others being scored,
+    # or the scorecard and report would quietly show last week's
+    # scores for every ticker after it.
+    try:
+
+        result = calculate_score(
+            ticker
+        )
+
+    except Exception as e:
+
+        logging.exception(
+            f"{ticker}: scoring failed"
+        )
+
+        result = error_result(
+            ticker,
+            f"Scoring failed: {type(e).__name__}: {e}"
+        )
 
     results.append(result)
-
-    # =========================================
-    # Sort By Score
-    # =========================================
-
-    results = sorted(
-        results,
-        key=lambda x: x["score"],
-        reverse=True
-    )
 
     # =========================================
     # Save Weekly Scores
@@ -529,10 +545,10 @@ for ticker in STOCK_TICKERS:
         "score": result["score"],
         "status": result["status"],
         "warnings": result["warnings"],
-        "dividend_yield": result["dividend_yield"],
-        "payout_ratio": result["payout_ratio"],
-        "payout_ratio_method": result["payout_ratio_method"],
-        "beta": result["beta"],
+        "dividend_yield": result.get("dividend_yield"),
+        "payout_ratio": result.get("payout_ratio"),
+        "payout_ratio_method": result.get("payout_ratio_method"),
+        "beta": result.get("beta"),
         "dividend_growth_1y": result.get("dividend_growth_1y"),
         "fcf_payout_ratio": result.get("fcf_payout_ratio"),
         "capex_to_ocf": result.get("capex_to_ocf"),
@@ -558,8 +574,18 @@ for ticker in STOCK_TICKERS:
     )
 
 # =========================================
-# Print Results
+# Print Results (best first, unscored last)
 # =========================================
+
+results.sort(
+    key=lambda x: x["score"] if x["score"] is not None else -1,
+    reverse=True
+)
+
+failed = [
+    r["ticker"] for r in results
+    if r["status"] == "ERROR"
+]
 
 for result in results:
 
@@ -590,5 +616,16 @@ for result in results:
         )
 logging.info("")
 logging.info("===================================")
+
+if failed:
+
+    logging.error(
+        f"Could not score {len(failed)} of "
+        f"{len(STOCK_TICKERS)} tickers: {', '.join(failed)}"
+    )
+
 logging.info("ANALYSIS COMPLETE")
 logging.info("===================================")
+
+if failed:
+    sys.exit(1)
