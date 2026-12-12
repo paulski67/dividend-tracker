@@ -13,7 +13,9 @@ Only stock rows sit below the frozen header; cash and the totals are in
 the summary block above it, so "Sort sheet" on any column can't break a
 total. Runs nightly from run_pipeline.ps1 and rewrites every time, which
 also puts back anything changed by hand during the day (sorting, hidden
-rows, a filter, deleted rows). Needs [price_sheet] spreadsheet_id and key_file in
+rows, a filter, deleted rows). A second tab, CHART_TAB, is deleted and
+built again each night too: a bar chart of each holding's value, green
+when it's at a gain and red at a loss. Needs [price_sheet] spreadsheet_id and key_file in
 config/secrets.ini (a Google service-account key the sheet is shared
 with); without them it logs a note and exits 0.
 
@@ -36,6 +38,9 @@ from models.utils import now_local
 from utilities.logger import setup_logger
 
 TAB = "Portfolio"
+CHART_TAB = "Chart"
+CHART_SHEET_ID = 1001   # fixed, so the chart tab can be rebuilt in the same batch
+CHART_ID = 2001         # fixed, so the second request can find the chart
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 API = "https://sheets.googleapis.com/v4/spreadsheets"
 TIMEOUT = 60         # seconds per API call: a hung call must not stall the pipeline
@@ -254,6 +259,85 @@ def requests_for(sid, rows, last, tab):
     return reqs
 
 
+def chart_requests(portfolio_sid, n, old_chart_sid):
+    """Delete the chart tab (if any) and build it again. Returns
+    (requests, style): style is a second request to send afterwards.
+
+    Sheets can't color one bar by another column, so a small table on the
+    tab sorts the holdings by value (formulas over the Portfolio tab, so
+    it doesn't matter how that tab is sorted) and splits each value into
+    a Gaining or a Losing column. Stacked, those two series give each bar
+    one color. n is the number of holdings, which sizes the chart range.
+    """
+    s, ncol = CHART_SHEET_ID, 5
+    p = f"'{TAB}'!"
+    rows = [
+        ["Ticker", "Value", "Gain/loss ($)", "Gaining", "Losing"],
+        [f"=SORT(FILTER({{{p}A{FIRST}:A,{p}F{FIRST}:F,{p}I{FIRST}:I}},"
+         f"{p}A{FIRST}:A<>\"\"),2,FALSE)", None, None,
+         '=ARRAYFORMULA(IF(A2:A="",,IF(C2:C>=0,B2:B,)))',
+         '=ARRAYFORMULA(IF(A2:A="",,IF(C2:C<0,B2:B,)))'],
+    ]
+    reqs = []
+    if old_chart_sid is not None:
+        reqs.append({"deleteSheet": {"sheetId": old_chart_sid}})
+    reqs += [
+        {"addSheet": {"properties": {
+            "sheetId": s, "title": CHART_TAB, "index": 1,
+            "gridProperties": {"rowCount": 200, "columnCount": 26,
+                               "frozenRowCount": 1}}}},
+        {"updateCells": {"start": {"sheetId": s, "rowIndex": 0, "columnIndex": 0},
+                         "rows": [{"values": [_cell(v) for v in row]} for row in rows],
+                         "fields": "userEnteredValue"}},
+        _fmt(s, 1, n + 1, 1, ncol, font="Arial", size=10),
+        _fmt(s, 1, 1, 1, ncol, bold=True, fg={"red": 1, "green": 1, "blue": 1},
+             bg={"red": 0.1216, "green": 0.2196, "blue": 0.3922}, align="CENTER"),
+        _fmt(s, 2, n + 1, 2, ncol, number='$#,##0;($#,##0);"-"'),
+        {"updateDimensionProperties": {
+            "range": {"sheetId": s, "dimension": "COLUMNS",
+                      "startIndex": 0, "endIndex": ncol},
+            "properties": {"pixelSize": 95}, "fields": "pixelSize"}},
+    ]
+
+    def col(c):
+        return {"sourceRange": {"sources": [_grid(s, 1, n + 1, c, c)]}}
+
+    def series(c, color):
+        return {"series": col(c), "targetAxis": "BOTTOM_AXIS",
+                "color": color, "colorStyle": {"rgbColor": color},
+                "dataLabel": {"type": "DATA", "placement": "OUTSIDE_END"}}
+
+    spec = {
+        "title": "Portfolio Value by Holding & Gain/Loss Status",
+        "subtitle": "Green: at a gain. Red: at a loss.",
+        "fontName": "Arial",
+        "basicChart": {
+            "chartType": "BAR",
+            "stackedType": "STACKED",
+            "legendPosition": "TOP_LEGEND",
+            "headerCount": 1,
+            "axis": [{"position": "BOTTOM_AXIS", "title": "Value ($)"},
+                     {"position": "LEFT_AXIS", "title": "Ticker"}],
+            "domains": [{"domain": col(1)}],
+            # Losing first: the chart draws an empty point as a zero-length
+            # segment, a sliver of that series' color at the end of the
+            # stack. Drawn first, it sits on the axis instead.
+            "series": [series(5, RED), series(4, GREEN)],
+        },
+    }
+    # Series colors and data labels are dropped while the series have no
+    # data yet, which is the case for the whole batch that creates the tab
+    # (seen through the REST API, Dec 2026). The same spec sent again in a
+    # separate request, once the formulas have filled in, keeps them.
+    reqs.append({"addChart": {"chart": {
+        "chartId": CHART_ID, "spec": spec,
+        "position": {"overlayPosition": {
+            "anchorCell": {"sheetId": s, "rowIndex": 0, "columnIndex": ncol + 1},
+            "widthPixels": 900, "heightPixels": max(400, 60 + 24 * n)}},
+    }}})
+    return reqs, {"updateChartSpec": {"chartId": CHART_ID, "spec": spec}}
+
+
 # ---------------------------------------------------------------------
 # Google API
 # ---------------------------------------------------------------------
@@ -279,21 +363,27 @@ def _check(resp, what):
 
 
 def find_tab(api, sheet_id):
-    """(sheetId, state) of the Portfolio tab, or of the first tab if
+    """(sheetId, state) of the Portfolio tab, or of the first other tab if
     there's none by that name (renamed by hand). state has the grid size,
-    the number of conditional-format rules and whether a filter is on."""
+    the number of conditional-format rules, whether a filter is on, and
+    the chart tab's sheetId (None if it doesn't exist)."""
     meta = _check(api.get(f"{API}/{sheet_id}", params={
         "fields": "sheets(properties(sheetId,title,gridProperties),"
                   "conditionalFormats,basicFilter)"}, timeout=TIMEOUT),
         "Reading the sheet")
     tabs = meta.get("sheets", [])
-    tab = next((t for t in tabs if t["properties"]["title"] == TAB), tabs[0])
+    chart = next((t["properties"]["sheetId"] for t in tabs
+                  if t["properties"]["title"] == CHART_TAB
+                  or t["properties"]["sheetId"] == CHART_SHEET_ID), None)
+    others = [t for t in tabs if t["properties"]["sheetId"] != chart] or tabs
+    tab = next((t for t in others if t["properties"]["title"] == TAB), others[0])
     grid = tab["properties"].get("gridProperties", {})
     return tab["properties"]["sheetId"], {
         "rows": grid.get("rowCount", 0),
         "cols": grid.get("columnCount", 0),
         "rules": len(tab.get("conditionalFormats", [])),
         "filter": "basicFilter" in tab,
+        "chart_sid": chart,
     }
 
 
@@ -352,10 +442,15 @@ def main():
         api = session(key_file)
         sid, tab = find_tab(api, sheet_id)
         rows, last = table(positions)
+        chart, style = chart_requests(sid, len(positions["holdings"]), tab["chart_sid"])
         _check(api.post(f"{API}/{sheet_id}:batchUpdate",
-                        json={"requests": requests_for(sid, rows, last, tab)},
+                        json={"requests": requests_for(sid, rows, last, tab) + chart},
                         timeout=TIMEOUT),
                "Writing the sheet")
+        # second request: chart colors and labels (see chart_requests)
+        _check(api.post(f"{API}/{sheet_id}:batchUpdate",
+                        json={"requests": [style]}, timeout=TIMEOUT),
+               "Coloring the chart")
     except Exception as exc:
         write_status(False, error=str(exc), previous=previous)
         logging.error(f"Price sheet not updated: {exc}")
