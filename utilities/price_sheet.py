@@ -9,9 +9,11 @@ the weekly report). It rewrites the whole tab each time - values,
 formulas and formatting in one atomic request - so a buy or a sale just
 changes the number of rows.
 
-Runs nightly from run_pipeline.ps1. It does nothing when the newest
-export is the one already written (see STATUS_FILE); --force rewrites
-anyway. Needs [price_sheet] spreadsheet_id and key_file in
+Only stock rows sit below the frozen header; cash and the totals are in
+the summary block above it, so "Sort sheet" on any column can't break a
+total. Runs nightly from run_pipeline.ps1 and rewrites every time, which
+also puts back anything changed by hand during the day (sorting, hidden
+rows, a filter, deleted rows). Needs [price_sheet] spreadsheet_id and key_file in
 config/secrets.ini (a Google service-account key the sheet is shared
 with); without them it logs a note and exits 0.
 
@@ -20,7 +22,6 @@ say whether the sheet is current.
 
 Run from the project root:
     .venv\\Scripts\\python.exe -m utilities.price_sheet
-    .venv\\Scripts\\python.exe -m utilities.price_sheet --force
 """
 
 import argparse
@@ -65,21 +66,26 @@ def stamp(generated):
 # ---------------------------------------------------------------------
 
 def table(positions):
-    """The tab's contents, row by row (1-based row r is rows[r-1])."""
+    """The tab's contents, row by row (1-based row r is rows[r-1]).
+
+    Rows 1-5 are the summary (frozen with the header in row 6); stock rows
+    start at FIRST and nothing else is below them, so sorting can't move a
+    total. The sums use open ranges (F7:F) so they don't care about order.
+    """
     holdings = sorted(positions["holdings"].items())
     last = FIRST + len(holdings) - 1
-    cash_row, total_row = last + 1, last + 2
-
+    f = FIRST
     rows = [
         ["Portfolio value at today's prices"],
-        ["Total value", f"=F{total_row}", None, "Last trade",
-         f'=GOOGLEFINANCE("{holdings[0][0]}","tradetime")'],
-        ["Change today", f"=G{total_row}",
-         f"=IF(F{total_row}-G{total_row}=0,0,G{total_row}/(F{total_row}-G{total_row}))"],
+        ["Total value", f"=SUM(F{f}:F)+B4", None,
+         "Cost basis", f"=SUM(H{f}:H)", None,
+         "Last trade", f'=GOOGLEFINANCE("{holdings[0][0]}","tradetime")'],
+        ["Change today", f"=SUM(G{f}:G)", "=IF(B2-B3=0,0,B3/(B2-B3))",
+         "Gain/loss", f"=SUM(I{f}:I)", "=IF(E2=0,0,E3/E2)"],
+        ["Cash", round(positions["cash"], 2)],
         ["Prices from Google Finance, delayed up to 20 minutes. Blue cells come "
-         f"from the brokerage export generated {stamp(positions['generated'])}; "
-         "the nightly pipeline updates them when a newer export is saved."],
-        [],
+         f"from the brokerage export generated {stamp(positions['generated'])}. "
+         "Sort freely: the pipeline rewrites this sheet every night."],
         HEADERS,
     ]
     for i, (symbol, h) in enumerate(holdings):
@@ -92,11 +98,6 @@ def table(positions):
             cost, f"=F{r}-H{r}", f"=IF(H{r}=0,0,I{r}/H{r})",
             f'=GOOGLEFINANCE(A{r},"high52")', f"=IF(K{r}=0,0,1-C{r}/K{r})",
         ])
-    rows.append(["Cash", None, None, None, None, round(positions["cash"], 2)])
-    rows.append(["Total", None, None, None, None,
-                 f"=SUM(F{FIRST}:F{cash_row})", f"=SUM(G{FIRST}:G{last})",
-                 f"=SUM(H{FIRST}:H{last})", f"=SUM(I{FIRST}:I{last})",
-                 f"=IF(H{total_row}=0,0,I{total_row}/H{total_row})"])
     return rows, last
 
 
@@ -147,55 +148,83 @@ def _fmt(sid, r1, r2, c1, c2, **f):
     }}
 
 
-def requests_for(sid, rows, last, old_rules):
-    """One batchUpdate that wipes the tab and writes it again."""
-    cash_row, total_row = last + 1, last + 2
+def requests_for(sid, rows, last, tab):
+    """One batchUpdate that wipes the tab and writes it again.
+
+    tab is find_tab()'s description of the tab as it is now, so anything
+    done by hand during the day can be undone: conditional-format rules,
+    a filter, hidden rows/columns, rows or columns deleted below the size
+    this rewrite clears.
+    """
     ncol = len(HEADERS)
-    reqs = [{"deleteConditionalFormatRule": {"sheetId": sid, "index": 0}}
-            for _ in range(old_rules)]
+    reqs = []
+    if tab["rows"] < CLEAR_ROWS:
+        reqs.append({"appendDimension": {"sheetId": sid, "dimension": "ROWS",
+                                         "length": CLEAR_ROWS - tab["rows"]}})
+    if tab["cols"] < CLEAR_COLS:
+        reqs.append({"appendDimension": {"sheetId": sid, "dimension": "COLUMNS",
+                                         "length": CLEAR_COLS - tab["cols"]}})
+    if tab["filter"]:
+        reqs.append({"clearBasicFilter": {"sheetId": sid}})
+    reqs += [{"deleteConditionalFormatRule": {"sheetId": sid, "index": 0}}
+             for _ in range(tab["rules"])]
+    everything = _grid(sid, 1, CLEAR_ROWS, 1, CLEAR_COLS)
     reqs += [
-        {"unmergeCells": {"range": _grid(sid, 1, CLEAR_ROWS, 1, CLEAR_COLS)}},
-        {"updateCells": {"range": _grid(sid, 1, CLEAR_ROWS, 1, CLEAR_COLS),
+        {"unmergeCells": {"range": everything}},
+        {"updateCells": {"range": everything,
                          "fields": "userEnteredValue,userEnteredFormat,note"}},
-        {"updateBorders": {"range": _grid(sid, 1, CLEAR_ROWS, 1, CLEAR_COLS),
+        {"updateBorders": {"range": everything,
                            **{side: {"style": "NONE"} for side in
                               ("top", "bottom", "left", "right",
                                "innerHorizontal", "innerVertical")}}},
+        {"updateDimensionProperties": {
+            "range": {"sheetId": sid, "dimension": "ROWS",
+                      "startIndex": 0, "endIndex": CLEAR_ROWS},
+            "properties": {"hiddenByUser": False, "pixelSize": 21},
+            "fields": "hiddenByUser,pixelSize"}},
+        {"updateDimensionProperties": {
+            "range": {"sheetId": sid, "dimension": "COLUMNS",
+                      "startIndex": 0, "endIndex": CLEAR_COLS},
+            "properties": {"hiddenByUser": False, "pixelSize": 100},
+            "fields": "hiddenByUser,pixelSize"}},
         {"updateCells": {"start": {"sheetId": sid, "rowIndex": 0, "columnIndex": 0},
                          "rows": [{"values": [_cell(v) for v in row]} for row in rows],
                          "fields": "userEnteredValue"}},
-        _fmt(sid, 1, total_row, 1, ncol, font="Arial", size=10),
+        _fmt(sid, 1, last, 1, ncol, font="Arial", size=10),
+        # summary block
         _fmt(sid, 1, 1, 1, 1, bold=True, size=14),
-        _fmt(sid, 2, 3, 1, 1, bold=True),
-        _fmt(sid, 2, 2, 4, 4, bold=True),
+        _fmt(sid, 2, 4, 1, 1, bold=True),
+        _fmt(sid, 2, 3, 4, 4, bold=True),
+        _fmt(sid, 2, 2, 7, 7, bold=True),
         _fmt(sid, 2, 3, 2, 2, bold=True, size=12, number=MONEY),
         _fmt(sid, 3, 3, 3, 3, bold=True, size=12, number=PCT2),
-        _fmt(sid, 2, 2, 5, 5, number="ddd mmm d, h:mm am/pm"),
-        _fmt(sid, 4, 4, 1, 1, italic=True,
+        _fmt(sid, 2, 3, 5, 5, bold=True, size=12, number=MONEY),
+        _fmt(sid, 3, 3, 6, 6, bold=True, size=12, number=PCT1),
+        _fmt(sid, 4, 4, 2, 2, fg=BLUE, number=MONEY),
+        _fmt(sid, 2, 2, 8, 8, number="ddd mmm d, h:mm am/pm"),
+        _fmt(sid, 5, 5, 1, 1, italic=True,
              fg={"red": 0.349, "green": 0.349, "blue": 0.349}),
+        # header and stock rows
         _fmt(sid, 6, 6, 1, ncol, bold=True, fg={"red": 1, "green": 1, "blue": 1},
              bg={"red": 0.1216, "green": 0.2196, "blue": 0.3922},
              align="CENTER", wrap=True),
         _fmt(sid, FIRST, last, 2, 2, fg=BLUE, number="#,##0.000"),
         _fmt(sid, FIRST, last, 8, 8, fg=BLUE),
-        _fmt(sid, cash_row, cash_row, 6, 6, fg=BLUE),
         _fmt(sid, FIRST, last, 3, 4, number=MONEY),
         _fmt(sid, FIRST, last, 11, 11, number=MONEY),
-        _fmt(sid, FIRST, total_row, 5, 5, number=PCT2),
-        _fmt(sid, FIRST, total_row, 10, 10, number=PCT1),
+        _fmt(sid, FIRST, last, 5, 5, number=PCT2),
+        _fmt(sid, FIRST, last, 10, 10, number=PCT1),
         _fmt(sid, FIRST, last, 12, 12, number=PCT1),
-        _fmt(sid, FIRST, total_row, 6, 9, number=MONEY),
-        _fmt(sid, total_row, total_row, 1, ncol, bold=True,
-             bg={"red": 0.851, "green": 0.882, "blue": 0.949}),
-        {"updateBorders": {"range": _grid(sid, 6, total_row, 1, ncol),
+        _fmt(sid, FIRST, last, 6, 9, number=MONEY),
+        {"updateBorders": {"range": _grid(sid, 6, last, 1, ncol),
                            **{side: {"style": "SOLID", "color": GREY} for side in
                               ("top", "bottom", "left", "right",
                                "innerHorizontal", "innerVertical")}}},
         {"updateSheetProperties": {
-            "properties": {"sheetId": sid, "title": TAB,
+            "properties": {"sheetId": sid, "title": TAB, "hidden": False,
                            "gridProperties": {"frozenRowCount": 6,
                                               "frozenColumnCount": 1}},
-            "fields": "title,gridProperties.frozenRowCount,"
+            "fields": "title,hidden,gridProperties.frozenRowCount,"
                       "gridProperties.frozenColumnCount"}},
         {"updateDimensionProperties": {
             "range": {"sheetId": sid, "dimension": "COLUMNS",
@@ -211,9 +240,10 @@ def requests_for(sid, rows, last, old_rules):
             "properties": {"pixelSize": 36}, "fields": "pixelSize"}},
     ]
     # Red for losses, green for gains: per-share and % change, day change,
-    # total gain/loss, and the summary line at the top.
-    changes = [_grid(sid, FIRST, total_row, 4, 5), _grid(sid, FIRST, total_row, 7, 7),
-               _grid(sid, FIRST, total_row, 9, 10), _grid(sid, 3, 3, 2, 3)]
+    # total gain/loss, and the two change figures in the summary.
+    changes = [_grid(sid, FIRST, last, 4, 5), _grid(sid, FIRST, last, 7, 7),
+               _grid(sid, FIRST, last, 9, 10), _grid(sid, 3, 3, 2, 3),
+               _grid(sid, 3, 3, 5, 6)]
     for i, (test, color) in enumerate((("NUMBER_LESS", RED), ("NUMBER_GREATER", GREEN))):
         reqs.append({"addConditionalFormatRule": {"index": i, "rule": {
             "ranges": changes,
@@ -249,14 +279,22 @@ def _check(resp, what):
 
 
 def find_tab(api, sheet_id):
-    """(sheetId, number of conditional format rules) of the Portfolio tab,
-    or of the first tab if there's none by that name."""
+    """(sheetId, state) of the Portfolio tab, or of the first tab if
+    there's none by that name (renamed by hand). state has the grid size,
+    the number of conditional-format rules and whether a filter is on."""
     meta = _check(api.get(f"{API}/{sheet_id}", params={
-        "fields": "sheets(properties(sheetId,title),conditionalFormats)"}, timeout=TIMEOUT),
+        "fields": "sheets(properties(sheetId,title,gridProperties),"
+                  "conditionalFormats,basicFilter)"}, timeout=TIMEOUT),
         "Reading the sheet")
     tabs = meta.get("sheets", [])
     tab = next((t for t in tabs if t["properties"]["title"] == TAB), tabs[0])
-    return tab["properties"]["sheetId"], len(tab.get("conditionalFormats", []))
+    grid = tab["properties"].get("gridProperties", {})
+    return tab["properties"]["sheetId"], {
+        "rows": grid.get("rowCount", 0),
+        "cols": grid.get("columnCount", 0),
+        "rules": len(tab.get("conditionalFormats", [])),
+        "filter": "basicFilter" in tab,
+    }
 
 
 # ---------------------------------------------------------------------
@@ -289,10 +327,7 @@ def write_status(ok, generated=None, error=None, previous=None):
 # ---------------------------------------------------------------------
 
 def main():
-    parser = argparse.ArgumentParser(description="Update the daily price sheet.")
-    parser.add_argument("--force", action="store_true",
-                        help="rewrite even if the sheet already has the newest export")
-    args = parser.parse_args()
+    argparse.ArgumentParser(description="Rewrite the daily price sheet.").parse_args()
 
     setup_logger()
     logging.info("===================================")
@@ -311,22 +346,14 @@ def main():
         logging.error("No brokerage export to update the price sheet from.")
         sys.exit(1)
 
-    generated = positions["generated"].isoformat(timespec="minutes")
-    if (not args.force and previous and previous.get("ok")
-            and previous.get("export_generated") == generated):
-        logging.info(f"Price sheet already has {positions['file']} "
-                     f"(generated {stamp(positions['generated'])}); nothing to do.")
-        write_status(True, positions["generated"])
-        return
-
     try:
         if not Path(key_file).is_file():
             raise RuntimeError(f"key file not found: {key_file}")
         api = session(key_file)
-        sid, old_rules = find_tab(api, sheet_id)
+        sid, tab = find_tab(api, sheet_id)
         rows, last = table(positions)
         _check(api.post(f"{API}/{sheet_id}:batchUpdate",
-                        json={"requests": requests_for(sid, rows, last, old_rules)},
+                        json={"requests": requests_for(sid, rows, last, tab)},
                         timeout=TIMEOUT),
                "Writing the sheet")
     except Exception as exc:
@@ -335,7 +362,7 @@ def main():
         sys.exit(1)
 
     write_status(True, positions["generated"])
-    logging.info(f"Price sheet updated from {positions['file']} "
+    logging.info(f"Price sheet rewritten from {positions['file']} "
                  f"(generated {stamp(positions['generated'])}): "
                  f"{len(positions['holdings'])} holdings, cash {positions['cash']:,.2f}")
     logging.info("DAILY PRICE SHEET COMPLETE")

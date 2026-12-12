@@ -49,8 +49,8 @@ Write-Host "Current Day : $day"
 Write-Host "Local Time  : $localNow"
 Write-Host "Date Bucket : $localBucket"
 
-# Every night: refresh shares/cost basis in the daily price sheet (Google
-# Sheet) when a newer brokerage export has been saved. No Alpha Vantage
+# Every night: rewrite the daily price sheet (Google Sheet) from the
+# newest brokerage export, which also undoes any hand edits. No Alpha Vantage
 # calls. Runs before the day's job so Sunday's report sees its status.
 & $python -m utilities.price_sheet
 
