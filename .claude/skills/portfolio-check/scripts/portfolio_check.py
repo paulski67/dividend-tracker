@@ -236,7 +236,7 @@ def price_sheet_check(now):
     entry = {
         "collection": "daily price sheet (Google Sheet)",
         "writer": "utilities.price_sheet",
-        "schedule": "Nightly (rewrites only when a newer brokerage export is saved)",
+        "schedule": "Nightly (rewrites the sheet from the newest brokerage export)",
         "max_age_days": PRICE_SHEET_MAX_AGE_DAYS,
     }
     try:
