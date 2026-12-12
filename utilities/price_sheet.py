@@ -13,9 +13,11 @@ Only stock rows sit below the frozen header; cash and the totals are in
 the summary block above it, so "Sort sheet" on any column can't break a
 total. Runs nightly from run_pipeline.ps1 and rewrites every time, which
 also puts back anything changed by hand during the day (sorting, hidden
-rows, a filter, deleted rows). The chart tabs in CHARTS are deleted and
-built again each night too: bar charts per holding of today's change
-("daily") and of total value ("total"), green or red by sign. Needs [price_sheet] spreadsheet_id and key_file in
+rows, a filter, deleted rows). The chart tabs in CHART_TABS are deleted
+and built again each night too: "daily" (the portfolio against the
+market today, and today's change per holding in $ and %, and per
+sector) and "total" (value per holding, at a gain or a loss, and the
+sector allocation against the targets in config.ini). Needs [price_sheet] spreadsheet_id and key_file in
 config/secrets.ini (a Google service-account key the sheet is shared
 with); without them it logs a note and exits 0.
 
@@ -33,34 +35,24 @@ import sys
 from pathlib import Path
 
 from analyzers.weekly_report import PRICE_SHEET_STATUS as STATUS_FILE, load_positions
-from models.settings import get_positions_dir, get_price_sheet_settings
+from models.settings import (
+    get_positions_dir,
+    get_price_sheet_settings,
+    get_sector_settings,
+)
 from models.utils import now_local
 from utilities.logger import setup_logger
 
 TAB = "Portfolio"
 
-# Chart tabs, in tab order after Portfolio. Each one charts `bar` (a
-# Portfolio column) per holding, sorted largest first, green or red by the
-# sign of `sign` (another Portfolio column). sheet_id and chart_id are
-# fixed so a tab can be deleted and rebuilt in one batch, and the second
-# request (see chart_requests) can find its chart. Old names are matched
-# by sheet_id, so renaming a tab here just renames it in the sheet.
-CHARTS = [
-    {"tab": "daily", "sheet_id": 1002, "chart_id": 2002,
-     "bar": ("G", "Day change ($)"), "sign": ("E", "Change %"),
-     "groups": ("Up today", "Down today"),
-     "money": '$#,##0.00;($#,##0.00);"-"', "sign_format": '0.00%;(0.00%);"-"',
-     "title": "Today's Change by Holding",
-     "subtitle": "Change since yesterday's close. Green: up. Red: down.",
-     "axis": "Day change ($)"},
-    {"tab": "total", "sheet_id": 1001, "chart_id": 2001,
-     "bar": ("F", "Value"), "sign": ("I", "Gain/loss ($)"),
-     "groups": ("Gaining", "Losing"),
-     "money": '$#,##0;($#,##0);"-"', "sign_format": '$#,##0;($#,##0);"-"',
-     "title": "Portfolio Value by Holding & Gain/Loss Status",
-     "subtitle": "Green: at a gain. Red: at a loss.",
-     "axis": "Value ($)"},
-]
+# Chart tabs, in tab order after Portfolio: (title, fixed sheetId). The ids
+# let a tab be deleted and rebuilt in one batch and let old names be found
+# ("Chart" was the first chart tab's name).
+CHART_TABS = [("daily", 1002), ("total", 1001)]
+OLD_CHART_TAB_NAMES = {"Chart"}
+ORANGE = {"red": 0.90, "green": 0.55, "blue": 0}
+CHART_GAP = 24       # pixels between stacked charts
+ROW_PX = 21          # default row height, to place charts by pixel
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 API = "https://sheets.googleapis.com/v4/spreadsheets"
 TIMEOUT = 60         # seconds per API call: a hung call must not stall the pipeline
@@ -279,92 +271,260 @@ def requests_for(sid, rows, last, tab):
     return reqs
 
 
-def chart_requests(c, n, index):
-    """Build one chart tab (main deletes the old ones first). Returns
-    (requests, style): style is a second request to send afterwards.
+def _col(i):
+    """1-based column number -> letter(s)."""
+    letters = ""
+    while i:
+        i, r = divmod(i - 1, 26)
+        letters = chr(65 + r) + letters
+    return letters
 
-    c is an entry of CHARTS, n the number of holdings (it sizes the chart
-    range), index the tab's position.
 
-    Sheets can't color one bar by another column, so a small table on the
-    tab sorts the holdings (formulas over the Portfolio tab, so it doesn't
-    matter how that tab is sorted) and splits each bar's amount into a
-    positive and a negative column. Stacked, those two series give each
-    bar one color. The table's columns are hidden; the chart is set to
-    plot hidden data, which Sheets otherwise skips.
+def _blank_zero(pattern):
+    """The same number format with an empty zero section, so a 0 shows
+    nothing (in the cell and in a chart's data label)."""
+    parts = pattern.split(";")
+    negative = parts[1] if len(parts) > 1 else "-" + parts[0]
+    return f"{parts[0]};{negative};"
+
+
+class ChartTab:
+    """One chart tab: helper tables side by side in columns that end up
+    hidden, and charts stacked down the first visible column.
+
+    Sheets can't color one bar by another column, so each chart's table
+    splits its amount into one column per color; stacked, those series
+    give each bar one color. The other colors' cells hold 0, not blank:
+    Sheets drops a series with no data at all from the chart and shifts
+    the remaining colors onto the wrong series (seen Dec 2026), and a
+    day with every holding up would empty the red one. The zeros are
+    formatted to show nothing, so they get no data label. The charts are
+    set to plot hidden data, which Sheets otherwise skips.
     """
-    s, ncol = c["sheet_id"], 5
-    p = f"'{TAB}'!"
-    (bar_col, bar_name), (sign_col, sign_name) = c["bar"], c["sign"]
-    up, down = c["groups"]
-    rows = [
-        ["Ticker", bar_name, sign_name, up, down],
-        [f"=SORT(FILTER({{{p}A{FIRST}:A,{p}{bar_col}{FIRST}:{bar_col},"
-         f"{p}{sign_col}{FIRST}:{sign_col}}},{p}A{FIRST}:A<>\"\"),2,FALSE)", None, None,
-         '=ARRAYFORMULA(IF(A2:A="",,IF(C2:C>=0,B2:B,)))',
-         '=ARRAYFORMULA(IF(A2:A="",,IF(C2:C<0,B2:B,)))'],
-    ]
-    reqs = [
-        {"addSheet": {"properties": {
-            "sheetId": s, "title": c["tab"], "index": index,
-            "gridProperties": {"rowCount": 200, "columnCount": 26}}}},
-        {"updateCells": {"start": {"sheetId": s, "rowIndex": 0, "columnIndex": 0},
-                         "rows": [{"values": [_cell(v) for v in row]} for row in rows],
-                         "fields": "userEnteredValue"}},
-        _fmt(s, 1, n + 1, 1, ncol, font="Arial", size=10),
-        _fmt(s, 1, 1, 1, ncol, bold=True, fg={"red": 1, "green": 1, "blue": 1},
-             bg={"red": 0.1216, "green": 0.2196, "blue": 0.3922}, align="CENTER"),
-        _fmt(s, 2, n + 1, 2, 2, number=c["money"]),
-        _fmt(s, 2, n + 1, 3, 3, number=c["sign_format"]),
-        _fmt(s, 2, n + 1, 4, 5, number=c["money"]),
-        # the helper table stays, out of sight: unhide via the arrows
-        # above column F if you want to see it
-        {"updateDimensionProperties": {
+
+    def __init__(self, title, sid, index):
+        self.title, self.sid, self.index = title, sid, index
+        self.cells = {}        # (row, col), both 1-based -> value
+        self.formats = []      # (col, pattern)
+        self.charts = []       # (spec, height)
+        self.next_col = 1
+
+    def block(self, rows, formats=None):
+        """Place a table at row 1 in the next free columns. formats maps a
+        column offset to a number pattern. Returns the first column."""
+        c = self.next_col
+        for r, row in enumerate(rows, start=1):
+            for j, value in enumerate(row):
+                if value is not None:
+                    self.cells[(r, c + j)] = value
+        for j, pattern in (formats or {}).items():
+            self.formats.append((c + j, pattern))
+        self.next_col = c + max(len(row) for row in rows) + 1
+        return c
+
+    def _range(self, col, n):
+        return {"sourceRange": {"sources": [_grid(self.sid, 1, n + 1, col, col)]}}
+
+    def chart(self, title, subtitle, axis, label_col, n, series, height=None):
+        """series: [(column, color)], drawn in that order. Each bar should
+        have a nonzero value in only one of them: a zero point is drawn as
+        a zero-length sliver of its series' color at the end of the stack,
+        so list the series least likely to be filled first."""
+        spec = {
+            "title": title,
+            "subtitle": subtitle,
+            "fontName": "Arial",
+            "hiddenDimensionStrategy": "SHOW_ALL",
+            "basicChart": {
+                "chartType": "BAR",
+                "stackedType": "STACKED",
+                "legendPosition": "TOP_LEGEND",
+                "headerCount": 1,
+                "axis": [{"position": "BOTTOM_AXIS", "title": axis}],
+                "domains": [{"domain": self._range(label_col, n)}],
+                "series": [{"series": self._range(col, n), "targetAxis": "BOTTOM_AXIS",
+                            "color": color, "colorStyle": {"rgbColor": color},
+                            "dataLabel": {"type": "DATA", "placement": "OUTSIDE_END"}}
+                           for col, color in series],
+            },
+        }
+        self.charts.append((spec, height or max(400, 90 + 24 * n)))
+
+    def signed(self, title, subtitle, axis, headers, source, n, number,
+               sign_number=None, groups=("Up today", "Down today"), height=None):
+        """A chart of one amount per row, green when the sign column is >= 0
+        and red when it's below. source is a formula (or array) giving
+        label, amount and sign columns, in the order to draw them."""
+        c = self.next_col
+        lab, amt, sgn = _col(c), _col(c + 1), _col(c + 2)
+        self.block([
+            [headers[0], headers[1], headers[2], groups[0], groups[1]],
+            [source, None, None,
+             f'=ARRAYFORMULA(IF({lab}2:{lab}="",,IF({sgn}2:{sgn}>=0,{amt}2:{amt},0)))',
+             f'=ARRAYFORMULA(IF({lab}2:{lab}="",,IF({sgn}2:{sgn}<0,{amt}2:{amt},0)))'],
+        ], {1: number, 2: sign_number or number,
+            3: _blank_zero(number), 4: _blank_zero(number)})
+        self.chart(title, subtitle, axis, c, n,
+                   [(c + 4, RED), (c + 3, GREEN)], height)
+
+    def requests(self):
+        """(requests that build the tab, request that styles its charts)."""
+        s = self.sid
+        nrows = max(r for r, _ in self.cells)
+        ncols = max(c for _, c in self.cells)
+        grid = [[_cell(self.cells.get((r, c))) for c in range(1, ncols + 1)]
+                for r in range(1, nrows + 1)]
+        hidden = self.next_col - 1      # every helper column
+        reqs = [
+            {"addSheet": {"properties": {
+                "sheetId": s, "title": self.title, "index": self.index,
+                "gridProperties": {"rowCount": 200, "columnCount": max(26, hidden + 12)}}}},
+            {"updateCells": {"start": {"sheetId": s, "rowIndex": 0, "columnIndex": 0},
+                             "rows": [{"values": row} for row in grid],
+                             "fields": "userEnteredValue"}},
+            _fmt(s, 1, 100, 1, hidden, font="Arial", size=10),
+            _fmt(s, 1, 1, 1, hidden, bold=True),
+        ]
+        reqs += [_fmt(s, 2, 100, col, col, number=pattern) for col, pattern in self.formats]
+        # the tables stay, out of sight: unhide them with the arrows above
+        # the first visible column
+        reqs.append({"updateDimensionProperties": {
             "range": {"sheetId": s, "dimension": "COLUMNS",
-                      "startIndex": 0, "endIndex": ncol},
-            "properties": {"hiddenByUser": True, "pixelSize": 95},
-            "fields": "hiddenByUser,pixelSize"}},
-    ]
+                      "startIndex": 0, "endIndex": hidden},
+            "properties": {"hiddenByUser": True}, "fields": "hiddenByUser"}})
 
-    def col(i):
-        return {"sourceRange": {"sources": [_grid(s, 1, n + 1, i, i)]}}
+        styles, y = [], 10
+        for k, (spec, height) in enumerate(self.charts):
+            chart_id = s * 10 + k
+            # Series colors and data labels are dropped while the series
+            # have no data yet, which is the case for the whole batch that
+            # creates the tab (seen through the REST API, Dec 2026). The
+            # same spec sent again in a separate request keeps them.
+            reqs.append({"addChart": {"chart": {
+                "chartId": chart_id, "spec": spec,
+                "position": {"overlayPosition": {
+                    "anchorCell": {"sheetId": s, "rowIndex": y // ROW_PX,
+                                   "columnIndex": hidden},
+                    "offsetXPixels": 10, "offsetYPixels": y % ROW_PX,
+                    "widthPixels": 900, "heightPixels": height}},
+            }}})
+            styles.append({"updateChartSpec": {"chartId": chart_id, "spec": spec}})
+            y += height + CHART_GAP
+        return reqs, styles
 
-    def series(i, color):
-        return {"series": col(i), "targetAxis": "BOTTOM_AXIS",
-                "color": color, "colorStyle": {"rgbColor": color},
-                "dataLabel": {"type": "DATA", "placement": "OUTSIDE_END"}}
 
-    spec = {
-        "title": c["title"],
-        "subtitle": c["subtitle"],
-        "fontName": "Arial",
-        "hiddenDimensionStrategy": "SHOW_ALL",
-        "basicChart": {
-            "chartType": "BAR",
-            "stackedType": "STACKED",
-            "legendPosition": "TOP_LEGEND",
-            "headerCount": 1,
-            "axis": [{"position": "BOTTOM_AXIS", "title": c["axis"]},
-                     {"position": "LEFT_AXIS", "title": "Ticker"}],
-            "domains": [{"domain": col(1)}],
-            # Red first: the chart draws an empty point as a zero-length
-            # segment, a sliver of that series' color at the end of the
-            # stack. Drawn first, it sits on the axis instead.
-            "series": [series(5, RED), series(4, GREEN)],
-        },
-    }
-    # Series colors and data labels are dropped while the series have no
-    # data yet, which is the case for the whole batch that creates the tab
-    # (seen through the REST API, Dec 2026). The same spec sent again in a
-    # separate request, once the formulas have filled in, keeps them.
-    reqs.append({"addChart": {"chart": {
-        "chartId": c["chart_id"], "spec": spec,
-        "position": {"overlayPosition": {
-            "anchorCell": {"sheetId": s, "rowIndex": 0, "columnIndex": ncol},
-            "offsetXPixels": 10, "offsetYPixels": 10,
-            "widthPixels": 900, "heightPixels": max(400, 60 + 24 * n)}},
-    }}})
-    return reqs, {"updateChartSpec": {"chartId": c["chart_id"], "spec": spec}}
+def _sector_blocks(tab, positions):
+    """The ticker->sector map (from [sector_splits]) and a per-sector table
+    of value, today's change and share of the account. Returns the
+    per-sector table's first column and its number of sectors."""
+    targets, splits, _ = get_sector_settings()
+    p, f = f"'{TAB}'!", FIRST
+    pairs = []
+    for symbol in sorted(positions["holdings"]):
+        for sector, weight in (splits.get(symbol) or {"Unassigned": 1.0}).items():
+            pairs.append([symbol, sector, weight])
+    m = tab.next_col
+    tk, sc, wt = _col(m), _col(m + 1), _col(m + 2)
+    look = f"IFERROR(VLOOKUP({tk}2:{tk},{p}$A${f}:$G,{{}},FALSE),0)"
+    tab.block(
+        [["Ticker", "Sector", "Weight", "Value", "Day change"]] + [
+            pair + ([f'=ARRAYFORMULA(IF({tk}2:{tk}="",,{wt}2:{wt}*{look.format(6)}))',
+                     f'=ARRAYFORMULA(IF({tk}2:{tk}="",,{wt}2:{wt}*{look.format(7)}))']
+                    if i == 0 else [])
+            for i, pair in enumerate(pairs)],
+        {2: "0%", 3: '$#,##0.00;($#,##0.00);"-"', 4: '$#,##0.00;($#,##0.00);"-"'})
+    vals, days = _col(m + 3), _col(m + 4)
+
+    sectors = [(name, low, high) for name, low, high in targets]
+    if any(sector == "Unassigned" for _, sector, _ in pairs):
+        sectors.append(("Unassigned", 0.0, 0.0))
+    c = tab.next_col
+    nm, val = _col(c), _col(c + 2)
+    rng = f"{sc}$2:{sc}${len(pairs) + 1}"
+    rows = [["Sector", "Label", "Value", "Day change", "Share", "Low", "High"]]
+    for i, (name, low, high) in enumerate(sectors):
+        # chart labels are cut off past about 26 characters
+        short = name if len(name) <= 20 else f"{name.split()[0][:4]}. {' '.join(name.split()[1:])}"
+        label = ("Unassigned (add to config)" if name == "Unassigned"
+                 else f"{short} {low * 100:g}–{high * 100:g}%")
+        rows.append([name, label] + (
+            [f'=ARRAYFORMULA(IF({nm}2:{nm}="",,SUMIF({rng},{nm}2:{nm},{vals}$2:{vals}${len(pairs) + 1})))',
+             f'=ARRAYFORMULA(IF({nm}2:{nm}="",,SUMIF({rng},{nm}2:{nm},{days}$2:{days}${len(pairs) + 1})))',
+             f'=ARRAYFORMULA(IF({nm}2:{nm}="",,IF({p}$B$2=0,0,{val}2:{val}/{p}$B$2)))']
+            if i == 0 else [None, None, None]) + [low, high])
+    tab.block(rows, {2: '$#,##0;($#,##0);"-"', 3: '$#,##0.00;($#,##0.00);"-"',
+                     4: "0.0%", 5: "0%", 6: "0%"})
+    return c, len(sectors)
+
+
+def build_chart_tabs(positions):
+    """The chart tabs, in order after Portfolio."""
+    n = len(positions["holdings"])
+    p, f = f"'{TAB}'!", FIRST
+    money2, money0 = '$#,##0.00;($#,##0.00);"-"', '$#,##0;($#,##0);"-"'
+    pct2 = '0.00%;(0.00%);"-"'
+    holdings = f'{p}A{f}:A<>""'
+    tabs = []
+
+    # --- daily ----------------------------------------------------------
+    daily = ChartTab(*CHART_TABS[0], index=1)
+    mk = daily.block([
+        ["Name", "Change %"],
+        ["Your portfolio", f"={p}C3"],
+        ["S&P 500", '=GOOGLEFINANCE(".INX","changepct")/100'],
+        ["Dow Jones", '=GOOGLEFINANCE(".DJI","changepct")/100'],
+    ], {1: pct2})
+    a, b = _col(mk), _col(mk + 1)
+    daily.signed("Your Portfolio vs. the Market Today",
+                 "Percent change since yesterday's close. Your portfolio includes cash.",
+                 "Change today (%)", ["Name", "Change %", "Change %"],
+                 f"={{{a}2:{b}4,{b}2:{b}4}}", 3, pct2, height=230)
+    daily.signed("Today's Change by Holding ($)",
+                 "Change since yesterday's close. Green: up. Red: down.",
+                 "Day change ($)", ["Ticker", "Day change ($)", "Day change ($)"],
+                 f"=SORT(FILTER({{{p}A{f}:A,{p}G{f}:G,{p}G{f}:G}},{holdings}),2,FALSE)",
+                 n, money2)
+    daily.signed("Today's Change by Holding (%)",
+                 "Percent change since yesterday's close, so small holdings count as much as large ones.",
+                 "Change today (%)", ["Ticker", "Change %", "Change %"],
+                 f"=SORT(FILTER({{{p}A{f}:A,{p}E{f}:E,{p}E{f}:E}},{holdings}),2,FALSE)",
+                 n, pct2)
+    sec, nsec = _sector_blocks(daily, positions)
+    nm, dc = _col(sec), _col(sec + 3)
+    daily.signed("Today's Change by Sector ($)",
+                 "Holdings split across sectors by [sector_splits] in config.ini.",
+                 "Day change ($)", ["Sector", "Day change ($)", "Day change ($)"],
+                 f'=SORT(FILTER({{{nm}2:{nm},{dc}2:{dc},{dc}2:{dc}}},{nm}2:{nm}<>""),2,FALSE)',
+                 nsec, money2)
+    tabs.append(daily)
+
+    # --- total ----------------------------------------------------------
+    total = ChartTab(*CHART_TABS[1], index=2)
+    total.signed("Portfolio Value by Holding & Gain/Loss Status",
+                 "Green: at a gain. Red: at a loss.",
+                 "Value ($)", ["Ticker", "Value", "Gain/loss ($)"],
+                 f"=SORT(FILTER({{{p}A{f}:A,{p}F{f}:F,{p}I{f}:I}},{holdings}),2,FALSE)",
+                 n, money0, groups=("Gaining", "Losing"))
+    sec, nsec = _sector_blocks(total, positions)
+    lb, sh, lo, hi = _col(sec + 1), _col(sec + 4), _col(sec + 5), _col(sec + 6)
+    c = total.next_col
+    L, S, LO, HI = _col(c), _col(c + 1), _col(c + 2), _col(c + 3)
+    total.block([
+        ["Sector", "Share", "Low", "High", "Below target", "In range", "Above target"],
+        [f'=SORT(FILTER({{{lb}2:{lb},{sh}2:{sh},{lo}2:{lo},{hi}2:{hi}}},{lb}2:{lb}<>""),2,FALSE)',
+         None, None, None,
+         f'=ARRAYFORMULA(IF({L}2:{L}="",,IF({S}2:{S}<{LO}2:{LO},{S}2:{S},0)))',
+         f'=ARRAYFORMULA(IF({L}2:{L}="",,IF(({S}2:{S}>={LO}2:{LO})*({S}2:{S}<={HI}2:{HI}),{S}2:{S},0)))',
+         f'=ARRAYFORMULA(IF({L}2:{L}="",,IF({S}2:{S}>{HI}2:{HI},{S}2:{S},0)))'],
+    ], {1: "0.0%", 2: "0%", 3: "0%", 4: _blank_zero("0.0%"),
+        5: _blank_zero("0.0%"), 6: _blank_zero("0.0%")})
+    total.chart("Sector Allocation vs. Targets",
+                "Share of the whole account, cash included, at today's prices. "
+                "Target ranges from [sector_targets] in config.ini.",
+                "Share of account (%)", c, nsec,
+                [(c + 6, RED), (c + 4, ORANGE), (c + 5, GREEN)])
+    tabs.append(total)
+    return tabs
 
 
 # ---------------------------------------------------------------------
@@ -401,8 +561,8 @@ def find_tab(api, sheet_id):
                   "conditionalFormats,basicFilter)"}, timeout=TIMEOUT),
         "Reading the sheet")
     tabs = meta.get("sheets", [])
-    chart_ids = {c["sheet_id"] for c in CHARTS}
-    chart_names = {c["tab"] for c in CHARTS} | {"Chart"}   # "Chart": the first chart tab's name
+    chart_ids = {sid for _, sid in CHART_TABS}
+    chart_names = {title for title, _ in CHART_TABS} | OLD_CHART_TAB_NAMES
     charts = [t["properties"]["sheetId"] for t in tabs
               if t["properties"]["sheetId"] in chart_ids
               or t["properties"]["title"] in chart_names]
@@ -475,14 +635,14 @@ def main():
         rows, last = table(positions)
         reqs, styles = requests_for(sid, rows, last, tab), []
         reqs += [{"deleteSheet": {"sheetId": old}} for old in tab["chart_sids"]]
-        for index, c in enumerate(CHARTS, start=1):
-            chart, style = chart_requests(c, len(positions["holdings"]), index)
-            reqs += chart
-            styles.append(style)
+        for chart_tab in build_chart_tabs(positions):
+            build, style = chart_tab.requests()
+            reqs += build
+            styles += style
         _check(api.post(f"{API}/{sheet_id}:batchUpdate",
                         json={"requests": reqs}, timeout=TIMEOUT),
                "Writing the sheet")
-        # second request: chart colors and labels (see chart_requests)
+        # second request: chart colors and labels (see ChartTab.requests)
         _check(api.post(f"{API}/{sheet_id}:batchUpdate",
                         json={"requests": styles}, timeout=TIMEOUT),
                "Coloring the charts")
