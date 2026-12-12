@@ -37,6 +37,7 @@ from utilities.logger import setup_logger
 TAB = "Portfolio"
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 API = "https://sheets.googleapis.com/v4/spreadsheets"
+TIMEOUT = 60         # seconds per API call: a hung call must not stall the pipeline
 CLEAR_ROWS = 200     # rows wiped before each rewrite
 CLEAR_COLS = 26
 FIRST = 7            # first holding row (1-based); row 6 is the header
@@ -251,7 +252,7 @@ def find_tab(api, sheet_id):
     """(sheetId, number of conditional format rules) of the Portfolio tab,
     or of the first tab if there's none by that name."""
     meta = _check(api.get(f"{API}/{sheet_id}", params={
-        "fields": "sheets(properties(sheetId,title),conditionalFormats)"}),
+        "fields": "sheets(properties(sheetId,title),conditionalFormats)"}, timeout=TIMEOUT),
         "Reading the sheet")
     tabs = meta.get("sheets", [])
     tab = next((t for t in tabs if t["properties"]["title"] == TAB), tabs[0])
@@ -325,7 +326,8 @@ def main():
         sid, old_rules = find_tab(api, sheet_id)
         rows, last = table(positions)
         _check(api.post(f"{API}/{sheet_id}:batchUpdate",
-                        json={"requests": requests_for(sid, rows, last, old_rules)}),
+                        json={"requests": requests_for(sid, rows, last, old_rules)},
+                        timeout=TIMEOUT),
                "Writing the sheet")
     except Exception as exc:
         write_status(False, error=str(exc), previous=previous)
