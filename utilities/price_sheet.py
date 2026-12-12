@@ -71,6 +71,11 @@ BLUE = {"red": 0, "green": 0, "blue": 1}
 RED = {"red": 0.75, "green": 0, "blue": 0}
 GREEN = {"red": 0, "green": 0.5, "blue": 0}
 GREY = {"red": 0.749, "green": 0.749, "blue": 0.749}
+WHITE = {"red": 1, "green": 1, "blue": 1}
+DARK_GREEN = {"red": 0, "green": 0.3, "blue": 0}
+DARK_RED = {"red": 0.45, "green": 0, "blue": 0}
+BAND = {"red": 0.85, "green": 0.85, "blue": 0.85}   # a target range not reached
+LABEL = {"red": 0.2, "green": 0.2, "blue": 0.2}
 
 
 def stamp(generated):
@@ -325,11 +330,26 @@ class ChartTab:
     def _range(self, col, n):
         return {"sourceRange": {"sources": [_grid(self.sid, 1, n + 1, col, col)]}}
 
-    def chart(self, title, subtitle, axis, label_col, n, series, height=None):
-        """series: [(column, color)], drawn in that order. Each bar should
-        have a nonzero value in only one of them: a zero point is drawn as
-        a zero-length sliver of its series' color at the end of the stack,
-        so list the series least likely to be filled first."""
+    def chart(self, title, subtitle, axis, label_col, n, series, height=None,
+              legend=True):
+        """series: [(column, color)] or [(column, color, labels)], drawn in
+        that order. labels is "data" (the default: the bar's value), None
+        (no label) or a column of label text. Each bar should have a
+        nonzero value in only one series of a color: a zero point is drawn
+        as a zero-length sliver of its series' color at the end of the
+        stack, so list the series least likely to be filled first."""
+        def one(col, color, labels="data"):
+            s = {"series": self._range(col, n), "targetAxis": "BOTTOM_AXIS",
+                 "color": color, "colorStyle": {"rgbColor": color}}
+            if labels == "data":
+                s["dataLabel"] = {"type": "DATA", "placement": "OUTSIDE_END"}
+            elif labels is not None:
+                # custom labels otherwise take the series' color
+                s["dataLabel"] = {"type": "CUSTOM", "placement": "OUTSIDE_END",
+                                  "customLabelData": self._range(labels, n),
+                                  "textFormat": {"foregroundColor": LABEL,
+                                                 "foregroundColorStyle": {"rgbColor": LABEL}}}
+            return s
         spec = {
             "title": title,
             "subtitle": subtitle,
@@ -338,14 +358,11 @@ class ChartTab:
             "basicChart": {
                 "chartType": "BAR",
                 "stackedType": "STACKED",
-                "legendPosition": "TOP_LEGEND",
+                "legendPosition": "TOP_LEGEND" if legend else "NO_LEGEND",
                 "headerCount": 1,
                 "axis": [{"position": "BOTTOM_AXIS", "title": axis}],
                 "domains": [{"domain": self._range(label_col, n)}],
-                "series": [{"series": self._range(col, n), "targetAxis": "BOTTOM_AXIS",
-                            "color": color, "colorStyle": {"rgbColor": color},
-                            "dataLabel": {"type": "DATA", "placement": "OUTSIDE_END"}}
-                           for col, color in series],
+                "series": [one(*s) for s in series],
             },
         }
         self.charts.append((spec, height or max(400, 90 + 24 * n)))
@@ -509,20 +526,57 @@ def build_chart_tabs(positions):
     lb, sh, lo, hi = _col(sec + 1), _col(sec + 4), _col(sec + 5), _col(sec + 6)
     c = total.next_col
     L, S, LO, HI = _col(c), _col(c + 1), _col(c + 2), _col(c + 3)
+    # Like the weekly report's bars: the target range drawn on each bar, so
+    # you can see where its tip lands. A stacked bar can't draw a band
+    # behind a bar, so each bar is cut at the range's ends into segments:
+    # up to the range (status color), inside it (darker shade where the
+    # bar covers it, grey where it doesn't), and past it (red). Below
+    # target, a white gap separates the bar from the grey range. The
+    # share is a custom label on each row's last segment (grey, or red
+    # past the range), because a segment's own label would show only its
+    # length; a zero-length point gets no custom label.
+    #
+    # A zero point is still drawn, as a 1px line of its color, and the
+    # last one drawn at a spot shows. So the order below leaves only white
+    # lines at the joins (where they read as dividers): the always-zero
+    # "Divider" column covers dark red and red at the start of the range.
+    def seg(expr):
+        return f'=ARRAYFORMULA(IF({L}2:{L}="",,{expr}))'
+    under, over = f"({S}2:{S}<{LO}2:{LO})", f"({S}2:{S}>{HI}2:{HI})"
+    inside = f"(1-{under})*(1-{over})"
     total.block([
-        ["Sector", "Share", "Low", "High", "Below target", "In range", "Above target"],
+        ["Sector", "Share", "Low", "High",
+         "Below target", "In range", "Above target", "Gap",
+         "In range (in band)", "Above target (in band)", "Target range",
+         "Above target (past band)", "Label (range)", "Label (past)", "Divider", "Room"],
         [f'=SORT(FILTER({{{lb}2:{lb},{sh}2:{sh},{lo}2:{lo},{hi}2:{hi}}},{lb}2:{lb}<>""),2,FALSE)',
          None, None, None,
-         f'=ARRAYFORMULA(IF({L}2:{L}="",,IF({S}2:{S}<{LO}2:{LO},{S}2:{S},0)))',
-         f'=ARRAYFORMULA(IF({L}2:{L}="",,IF(({S}2:{S}>={LO}2:{LO})*({S}2:{S}<={HI}2:{HI}),{S}2:{S},0)))',
-         f'=ARRAYFORMULA(IF({L}2:{L}="",,IF({S}2:{S}>{HI}2:{HI},{S}2:{S},0)))'],
-    ], {1: "0.0%", 2: "0%", 3: "0%", 4: _blank_zero("0.0%"),
-        5: _blank_zero("0.0%"), 6: _blank_zero("0.0%")})
+         seg(f"{under}*{S}2:{S}"),                                   # orange to the tip
+         seg(f"{inside}*{LO}2:{LO}"),                                # green to the range
+         seg(f"{over}*{LO}2:{LO}"),                                  # red to the range
+         seg(f"{under}*({LO}2:{LO}-{S}2:{S})"),                      # white gap
+         seg(f"{inside}*({S}2:{S}-{LO}2:{LO})"),                     # dark green in range
+         seg(f"{over}*({HI}2:{HI}-{LO}2:{LO})"),                     # dark red: the whole range
+         seg(f"(1-{over})*({HI}2:{HI}-IF({under},{LO}2:{LO},{S}2:{S}))"),  # grey: range not reached
+         seg(f"{over}*({S}2:{S}-{HI}2:{HI})"),                       # red past the range
+         seg(f'IF({over},"",TEXT({S}2:{S},"0.0%"))'),
+         seg(f'IF({over},TEXT({S}2:{S},"0.0%"),"")'),
+         seg(f"0*{S}2:{S}"),
+         seg(f"0*{S}2:{S}+0.03")],
+    ], {1: "0.0%", 2: "0%", 3: "0%",
+        **{k: _blank_zero("0.0%") for k in (4, 5, 6, 7, 8, 9, 10, 11, 14, 15)}})
     total.chart("Sector Allocation vs. Targets",
-                "Share of the whole account, cash included, at today's prices. "
-                "Target ranges from [sector_targets] in config.ini.",
+                "Share of the account, cash included, at today's prices. Grey: the target "
+                "range. Darker: the part of a bar inside it.",
                 "Share of account (%)", c, nsec,
-                [(c + 6, RED), (c + 4, ORANGE), (c + 5, GREEN)])
+                [(c + 5, GREEN, None), (c + 6, RED, None), (c + 9, DARK_RED, None),
+                 (c + 14, WHITE, None), (c + 8, DARK_GREEN, None), (c + 4, ORANGE, None),
+                 (c + 7, WHITE, None), (c + 10, BAND, c + 12), (c + 11, RED, c + 13),
+                 (c + 14, WHITE, None),
+                 # white space past every bar, so the axis leaves room
+                 # for the longest label
+                 (c + 15, WHITE, None)],
+                legend=False)
     tabs.append(total)
     return tabs
 
