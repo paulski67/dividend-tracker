@@ -35,6 +35,7 @@ If the output has `"error"`, report it plainly and stop. The usual causes: not r
   - `null_payout_ratio`: those tickers will get "Missing payout ratio" in the next safety score.
   - `beta_carried_forward`: tickers still using the old frozen OVERVIEW beta instead of one calculated by `save_monthly_prices`.
 - `beta_history`: written once a month (first Wednesday). Before its first run it shows as `FAIL` with every ticker missing; that's expected until then.
+- `daily price sheet (Google Sheet)`: the last entry. It isn't a MongoDB collection: `utilities.price_sheet` runs every night and rewrites the Google Sheet Paul checks from work (live `GOOGLEFINANCE` prices) when a newer brokerage export has been saved. `last_write` is when it last ran, even if it had nothing to do. `details.problems` explains a `WARN`: the update failed (an HTTP 403/404 usually means the sheet is no longer shared with the service account), it hasn't run for over 2 days, or a newer export isn't in the sheet yet. `SKIPPED` means it isn't set up. It's never `FAIL`, because it doesn't affect scoring. To fix it, run `.venv\Scripts\python.exe -m utilities.price_sheet` (no Alpha Vantage calls, so it's safe to rerun).
 - `dividend_history.details.validation_status_counts`: `suspect`/`distribution` records are excluded from cut detection. Mention them only if the count changed or is large.
 
 Schedule, for explaining what *should* have run:
@@ -43,12 +44,13 @@ Schedule, for explaining what *should* have run:
 |---|---|---|
 | Mon | save_income_statements | income_statements |
 | Tue, Thu | save_daily_metrics | daily_metrics |
-| Wed | save_monthly_prices on the first Wednesday of the month, otherwise save_daily_metrics | monthly_prices + beta_history, or daily_metrics |
+| Wed | save_monthly_prices on the first Wednesday of the month, save_balance_sheet on the second, otherwise save_daily_metrics | monthly_prices + beta_history, balance_sheets, or daily_metrics |
 | Fri | save_dividend_history | dividend_history |
 | Sat | save_free_cash_flow | free_cash_flow_metrics |
-| Sun | dividend_safety_analyzer, portfolio_scorecard | weekly_scores, portfolio_scorecards |
+| Sun | dividend_safety_analyzer, portfolio_scorecard, weekly_report | weekly_scores, portfolio_scorecards, the HTML report in Drive |
+| Every night | price_sheet (after the health check, before the day's job) | the daily price sheet in Google Drive |
 
-All run from `utilities\run_pipeline.ps1` via Task Scheduler, around 7pm local time. All stored timestamps and date buckets are Eastern time (America/New_York), so a run lands on the calendar day it ran.
+All run from `utilities\run_pipeline.ps1` via Task Scheduler, at 7pm Monday–Saturday and 7am Sunday. All stored timestamps and date buckets are Eastern time (America/New_York), so a run lands on the calendar day it ran.
 
 **`portfolio`**:
 - `dividend_cuts`: **always lead with these.** A cut is Paul's sell signal.

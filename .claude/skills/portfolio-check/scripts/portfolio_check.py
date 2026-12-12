@@ -113,6 +113,10 @@ PIPELINE = [
 
 UPCOMING_PAYOUT_DAYS = 45
 
+# utilities.price_sheet runs nightly and records its result here.
+PRICE_SHEET_STATUS = Path("logs/price_sheet_status.json")
+PRICE_SHEET_MAX_AGE_DAYS = 2
+
 
 def iso(value):
     if isinstance(value, datetime):
@@ -221,6 +225,65 @@ def daily_metrics_details(now):
         "shares_carried_forward": sorted(
             d["ticker"] for d in docs if d.get("shares_source") != "balance_sheets"
         ),
+    }
+
+
+def price_sheet_check(now):
+    """The daily price sheet (Google Sheet of today's prices). It isn't a
+    MongoDB collection: utilities.price_sheet writes its result to
+    PRICE_SHEET_STATUS. A problem here is WARN, never FAIL - the sheet is
+    a convenience and doesn't affect scoring."""
+    entry = {
+        "collection": "daily price sheet (Google Sheet)",
+        "writer": "utilities.price_sheet",
+        "schedule": "Nightly (rewrites only when a newer brokerage export is saved)",
+        "max_age_days": PRICE_SHEET_MAX_AGE_DAYS,
+    }
+    try:
+        from models.settings import get_price_sheet_settings
+        configured = bool(get_price_sheet_settings()[0])
+    except Exception:
+        configured = False
+    if not configured:
+        return {**entry, "status": "SKIPPED", "last_write": None,
+                "details": {"reason": "no [price_sheet] in config/secrets.ini"}}
+
+    try:
+        status = json.loads(PRICE_SHEET_STATUS.read_text(encoding="utf-8"))
+        checked = datetime.fromisoformat(status["checked_at"])
+    except (OSError, ValueError, KeyError):
+        return {**entry, "status": "WARN", "last_write": None,
+                "details": {"problem": "has not run yet (no status file)"}}
+
+    newest_export = None
+    try:
+        from analyzers.weekly_report import load_positions
+        from models.settings import get_positions_dir
+        positions = load_positions(get_positions_dir())
+        if positions:
+            newest_export = positions["generated"].isoformat(timespec="minutes")
+    except Exception:
+        pass
+
+    age = days_old(checked, now)
+    problems = []
+    if not status.get("ok"):
+        problems.append(f"last update failed: {status.get('error') or 'unknown error'}")
+    if age is not None and age > PRICE_SHEET_MAX_AGE_DAYS:
+        problems.append(f"has not run for {age} days")
+    if newest_export and status.get("export_generated") and newest_export > status["export_generated"]:
+        problems.append("a newer brokerage export is not in the sheet yet")
+
+    return {
+        **entry,
+        "status": "WARN" if problems else "OK",
+        "last_write": iso(checked),
+        "days_since_last_write": age,
+        "details": {
+            "export_in_sheet": status.get("export_generated"),
+            "newest_export": newest_export,
+            "problems": problems,
+        },
     }
 
 
@@ -376,6 +439,8 @@ def main():
             p["details"] = daily_metrics_details(now)
         elif p["collection"] == DIVIDEND_HISTORY_COLLECTION:
             p["details"] = dividend_history_details()
+
+    pipeline.append(price_sheet_check(now))
 
     statuses = {p["status"] for p in pipeline}
     overall = "FAIL" if "FAIL" in statuses else "WARN" if "WARN" in statuses else "OK"

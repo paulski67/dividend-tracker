@@ -75,6 +75,19 @@ def get_positions_dir():
     )
 
 
+# Daily price sheet (utilities.price_sheet). Private, so in [price_sheet]
+# in config/secrets.ini:
+#   spreadsheet_id = <id from the sheet's URL>
+#   key_file = C:\Users\<you>\.dividend-tracker\google-sheets-key.json
+# Returns (None, None) when not set up.
+def get_price_sheet_settings():
+
+    return (
+        config.get("price_sheet", "spreadsheet_id", fallback=None),
+        config.get("price_sheet", "key_file", fallback=None),
+    )
+
+
 def get_sector_settings():
     """Sector targets and per-ticker splits for the weekly report.
 

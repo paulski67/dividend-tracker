@@ -28,6 +28,7 @@ amounts and the sector section.
 import argparse
 import csv
 import html
+import json
 import logging
 import re
 import sys
@@ -45,13 +46,21 @@ from models.constants import (
     WEEKLY_SCORES_COLLECTION,
 )
 from models.mongo import get_collection
-from models.settings import get_positions_dir, get_report_dir, get_sector_settings
+from models.settings import (
+    get_positions_dir,
+    get_price_sheet_settings,
+    get_report_dir,
+    get_sector_settings,
+)
 from models.utils import now_local, today_local
 from utilities.logger import setup_logger
 
 CALENDAR_DAYS = 42
 OFF_HIGH_NOTE = 0.20   # mention a watchlist stock this far below its 52-week high
 POSITIONS_STALE_DAYS = 8   # a fresh export is saved every weekend
+# Written nightly by utilities.price_sheet (the Google Sheet of today's prices)
+PRICE_SHEET_STATUS = Path("logs/price_sheet_status.json")
+PRICE_SHEET_STALE_DAYS = 2
 STATUS_ORDER = {"WARNING": 0, "CAUTION": 1, "HEALTHY": 2}
 # Warnings that get their own urgent line instead of a "new warning" note
 URGENT_WARNINGS = {"Dividend cut detected", "Dividend payment overdue"}
@@ -469,7 +478,33 @@ def build_actions(scores, health, positions, unassigned, today):
             ))
         for problem in SECTOR_PROBLEMS:
             notes.append(("warn", "Sector setting skipped: " + _esc(problem) + "."))
+    note = price_sheet_note(positions, today)
+    if note:
+        notes.append(("warn", note))
     return urgent, notes
+
+
+def price_sheet_note(positions, today):
+    """A sentence if the daily price sheet isn't up to date, else None."""
+    if not get_price_sheet_settings()[0]:
+        return None          # not set up
+    try:
+        status = json.loads(PRICE_SHEET_STATUS.read_text(encoding="utf-8"))
+        checked = datetime.fromisoformat(status["checked_at"])
+    except (OSError, ValueError, KeyError):
+        return "The daily price sheet has not been updated yet; check logs/pipeline.log."
+    if not status.get("ok"):
+        return (f"The daily price sheet could not be updated ({_day(checked)}): "
+                f"{_esc(status.get('error') or 'unknown error')}. "
+                "Its share counts may be out of date.")
+    if (today - checked.replace(hour=0, minute=0, second=0)).days > PRICE_SHEET_STALE_DAYS:
+        return (f"The daily price sheet was last checked {_day(checked)}; "
+                "the nightly update may not be running.")
+    if positions and status.get("export_generated") != \
+            positions["generated"].isoformat(timespec="minutes"):
+        return ("The daily price sheet has shares from an older export than this report; "
+                "it updates on the next nightly run.")
+    return None
 
 
 # =====================================================================
