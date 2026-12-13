@@ -96,6 +96,9 @@ switch ($day)
        & $python -m analyzers.portfolio_scorecard
        # Printable HTML report to [report] report_dir (Google Drive)
        & $python -m analyzers.weekly_report
+       # Weekly backup, last, so it has the whole week: one zip of the
+       # database to [backup] backup_dir (Google Drive), newest 12 kept.
+       & $python -m utilities.archive_manager backup
     }
 }
 Stop-Transcript

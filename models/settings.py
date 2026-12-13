@@ -80,6 +80,12 @@ def get_positions_dir():
 #   spreadsheet_id = <id from the sheet's URL>
 #   key_file = C:\Users\<you>\.dividend-tracker\google-sheets-key.json
 # Returns (None, None) when not set up.
+def get_backup_dir():
+    # Where the weekly database backup zips go (utilities.archive_manager);
+    # set in secrets.ini because the Drive path is private. None if unset.
+    return config.get("backup", "backup_dir", fallback=None)
+
+
 def get_price_sheet_settings():
 
     return (

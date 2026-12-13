@@ -117,6 +117,9 @@ UPCOMING_PAYOUT_DAYS = 45
 PRICE_SHEET_STATUS = Path("logs/price_sheet_status.json")
 PRICE_SHEET_MAX_AGE_DAYS = 2
 
+# utilities.archive_manager backs up the database every Sunday morning.
+BACKUP_MAX_AGE_DAYS = 8
+
 
 def iso(value):
     if isinstance(value, datetime):
@@ -225,6 +228,48 @@ def daily_metrics_details(now):
         "shares_carried_forward": sorted(
             d["ticker"] for d in docs if d.get("shares_source") != "balance_sheets"
         ),
+    }
+
+
+def backup_check(now):
+    """The weekly database backup: the newest zip in [backup] backup_dir.
+    WARN when it's missing or older than BACKUP_MAX_AGE_DAYS, never FAIL:
+    a missed backup doesn't affect scoring."""
+    entry = {
+        "collection": "database backup (zip in Drive)",
+        "writer": "utilities.archive_manager backup",
+        "schedule": "Sunday morning, after the weekly report (newest 12 kept)",
+        "max_age_days": BACKUP_MAX_AGE_DAYS,
+    }
+    try:
+        from models.settings import get_backup_dir
+        folder = get_backup_dir()
+    except Exception:
+        folder = None
+    if not folder:
+        return {**entry, "status": "SKIPPED", "last_write": None,
+                "details": {"reason": "no [backup] backup_dir in config/secrets.ini"}}
+    try:
+        zips = sorted(Path(folder).glob("dividend-backup-*.zip"))
+    except OSError as e:
+        zips, error = [], str(e)
+    else:
+        error = None
+    if not zips:
+        return {**entry, "status": "WARN", "last_write": None,
+                "details": {"problem": error or "no backup found in the folder"}}
+    newest = zips[-1]
+    written = datetime.fromtimestamp(newest.stat().st_mtime)
+    age = days_old(written, now)
+    problems = [f"newest backup is {age} days old"] if age > BACKUP_MAX_AGE_DAYS else []
+    return {
+        **entry,
+        "status": "WARN" if problems else "OK",
+        "last_write": iso(written),
+        "days_since_last_write": age,
+        "details": {"newest": newest.name, "count": len(zips),
+                    "size_mb": round(newest.stat().st_size / 1_000_000, 1),
+                    "problems": problems},
     }
 
 
@@ -441,6 +486,7 @@ def main():
             p["details"] = dividend_history_details()
 
     pipeline.append(price_sheet_check(now))
+    pipeline.append(backup_check(now))
 
     statuses = {p["status"] for p in pipeline}
     overall = "FAIL" if "FAIL" in statuses else "WARN" if "WARN" in statuses else "OK"
