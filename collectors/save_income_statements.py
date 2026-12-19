@@ -116,7 +116,7 @@ def get_income_statement(ticker):
         f"&apikey={API_KEY}"
     )
 
-    response = requests.get(url)
+    response = requests.get(url, timeout=30)
 
     if response.status_code != 200:
         logging.error(
