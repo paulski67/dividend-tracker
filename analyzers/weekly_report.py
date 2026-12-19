@@ -14,7 +14,8 @@ Read-only: it never writes to MongoDB and never calls Alpha Vantage.
 
 Sections:
   1. Action summary - cuts, status and score changes, new or cleared
-     warnings, pipeline problems, stale positions file.
+     warnings, pipeline problems (stale data, or a step that exited with
+     an error: logs/pipeline_failures.jsonl), stale positions file.
   2. Holdings - every watchlist ticker, worst score first.
   3. Payout calendar - ex-dividend and payment dates in the next 6 weeks.
   4. Sector allocation - each sector's share of the account against its
@@ -52,7 +53,7 @@ from models.settings import (
     get_report_dir,
     get_sector_settings,
 )
-from models.utils import now_local, today_local
+from models.utils import now_local, recent_pipeline_failures, today_local
 from utilities.logger import setup_logger
 
 CALENDAR_DAYS = 42
@@ -439,6 +440,19 @@ def build_actions(scores, health, positions, unassigned, today):
             msg = (f"{h['label']} ({h['schedule']}) is out of date for {who}; "
                    f"last update {_day(h['newest'])}.")
         urgent.append(("warn", _esc(msg) + " Scores may be using old data."))
+
+    # Steps run_pipeline.ps1 saw exit with an error since last Sunday's
+    # report (8 days back from today's midnight covers last Sunday's run).
+    failed = {}
+    for f in recent_pipeline_failures(days=8, now=today):
+        failed.setdefault(f["step"], []).append(f["at"])
+    for step, times in failed.items():
+        when = ", ".join(_day(t) for t in times)
+        urgent.append((
+            "warn",
+            f"The nightly pipeline step <b>{_esc(step)}</b> failed ({when}). "
+            "See logs/pipeline.log or that night's run_pipeline log.",
+        ))
 
     if positions is not None:
         slid = sorted(

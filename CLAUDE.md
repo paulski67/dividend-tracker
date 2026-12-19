@@ -45,6 +45,8 @@ Only `save_daily_metrics`, `save_monthly_prices` (always adds SPY) and `save_bal
 
 Logs: `logs/pipeline.log` (daily rotation, via `utilities.logger.setup_logger`) and `logs/run_pipeline_<stamp>.log` transcripts.
 
+Every step runs through `Invoke-Step` in `run_pipeline.ps1`, which checks its exit code. A failed step is appended to `logs/pipeline_failures.jsonl` (`at`, `step`, `exit_code`; newest 200 kept), the remaining steps still run, and the run exits 1. The weekly report and `/portfolio-check` read it via `models.utils.recent_pipeline_failures()`. A collector stopped by an API refusal still exits 0, so the data staleness checks remain the backstop.
+
 ## Architecture notes
 
 - **`models/`**: shared plumbing. `mongo.get_collection()`, `settings` (reads `config/config.ini`: thresholds, report and sector settings; the API key comes from `config/secrets.ini`), `constants` (collection names, ticker list), `utils.safe_float/safe_int/safe_date` (Alpha Vantage returns `"None"`/`"N/A"` strings), `api_utils.check_api_response()` (detects rate-limit / premium messages, which come back as HTTP 200 with a `Note`/`Information` field).

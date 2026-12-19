@@ -1,6 +1,7 @@
+import json
 import logging
 import requests
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from models.settings import get_health_check_config
@@ -112,4 +113,32 @@ def safe_date(value):
 
     except Exception:
 
-        return None    
+        return None
+
+
+# Written by utilities/run_pipeline.ps1: one JSON object per line
+# (at, step, exit_code) for each step that exited non-zero.
+PIPELINE_FAILURES = Path("logs/pipeline_failures.jsonl")
+
+
+def recent_pipeline_failures(days=7, now=None):
+    """Pipeline steps that failed in the last `days` days, oldest first.
+
+    Each item: {"at": datetime, "step": str, "exit_code": int}.
+    An unreadable line is skipped; a missing file means no failures.
+    """
+    cutoff = (now or now_local()) - timedelta(days=days)
+    try:
+        lines = PIPELINE_FAILURES.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return []
+    failures = []
+    for line in lines:
+        try:
+            item = json.loads(line)
+            item["at"] = datetime.fromisoformat(item["at"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if item["at"] >= cutoff:
+            failures.append(item)
+    return failures

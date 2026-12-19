@@ -61,6 +61,8 @@ All run from `utilities\run_pipeline.ps1` via Task Scheduler, at 7pm Monday–Sa
 - `upcoming_payouts`: declared payments in the next 45 days.
 - `data_quality`: bad values in stored scores (for example, beta stored as a non-number).
 
+**`logs.failed_steps`**: pipeline steps that exited with an error (from `logs/pipeline_failures.jsonl`, written by `run_pipeline.ps1`), with when and the exit code. Any of these makes `overall` at least `WARN`. Put them under **Action needed** with the step's name and night, and point to that night's `logs/run_pipeline_<stamp>.log`. `dividend_safety_analyzer` exits 1 when a ticker couldn't be scored, so check the holdings for an ERROR status too.
+
 **`logs.problems`**: ERROR and API-message lines from the last 7 days, grouped. `API MESSAGE` + `Stopping script` usually means Alpha Vantage refused the call (rate limit or premium endpoint). `<T>` stands in for a ticker.
 
 ## Step 3 - write the report
