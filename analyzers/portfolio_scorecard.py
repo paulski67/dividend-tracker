@@ -48,6 +48,13 @@ scorecards = get_collection(
 
 scorecard_results = []
 
+# A cut, or a payment so late it looks like a suspension, is the sell
+# signal: it always grades F, whatever the rest of the score is.
+SELL_SIGNAL_WARNINGS = (
+    "Dividend cut detected",
+    "Dividend payment overdue",
+)
+
 # -----------------------------------------------------
 # PROCESS
 # -----------------------------------------------------
@@ -68,11 +75,16 @@ for ticker in STOCK_TICKERS:
         continue
 
     score = latest_score.get("score")
+    warnings = latest_score.get("warnings", [])
+    sell_signal = [w for w in warnings if w in SELL_SIGNAL_WARNINGS]
 
     # The analyzer saves score None (status ERROR) for a ticker
     # it could not score
     if score is None:
         grade = "-"
+
+    elif sell_signal:
+        grade = "F"
 
     elif score >= 90:
         grade = "A"
@@ -99,10 +111,7 @@ for ticker in STOCK_TICKERS:
 
         "status": latest_score.get("status"),
 
-        "warnings": latest_score.get(
-            "warnings",
-            []
-        ),
+        "warnings": warnings,
 
         "created_at": now_local()
     }
@@ -124,7 +133,10 @@ for ticker in STOCK_TICKERS:
         {
             "ticker": ticker,
             "score": score,
-            "grade": grade
+            "grade": grade,
+            "status": latest_score.get("status"),
+            "warnings": warnings,
+            "sell_signal": sell_signal,
         }
     )
 
@@ -152,8 +164,20 @@ with open(report_file, "w") as report:
             f"{result['ticker']} | "
             f"Score={result['score']} | "
             f"Grade={result['grade']} | "
+            f"Status={result['status']} | "
             f"Last Ex-Date={last_ex_date}\n"
         )
+
+        if result["sell_signal"]:
+            report.write(
+                f"    *** SELL SIGNAL: "
+                f"{', '.join(result['sell_signal'])} ***\n"
+            )
+
+        if result["warnings"]:
+            report.write(
+                f"    Warnings: {'; '.join(result['warnings'])}\n"
+            )
 
 logging.info(f"Report written to {report_file}")
     

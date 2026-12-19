@@ -97,7 +97,7 @@ def get_dividend_history(ticker):
         f"&apikey={API_KEY}"
     )
 
-    response = requests.get(url)
+    response = requests.get(url, timeout=30)
 
     if response.status_code != 200:
         logging.error(f"HTTP ERROR for {ticker}: {response.status_code}")

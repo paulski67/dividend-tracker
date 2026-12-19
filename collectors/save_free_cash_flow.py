@@ -60,7 +60,7 @@ def get_cash_flow(ticker):
         f"&apikey={API_KEY}"
     )
 
-    response = requests.get(url)
+    response = requests.get(url, timeout=30)
 
     data = response.json()
 

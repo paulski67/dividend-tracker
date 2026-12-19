@@ -12,7 +12,8 @@ Options:
 Prints one JSON document to stdout with three sections:
     pipeline   - did each collector/analyzer write fresh data for every ticker?
     portfolio  - latest safety scores, score changes, warnings, upcoming payouts
-    logs       - ERROR and API-message lines from recent pipeline logs
+    logs       - ERROR and API-message lines from recent pipeline logs, and
+                 steps run_pipeline.ps1 saw exit with an error
 
 It never writes to MongoDB, never calls Alpha Vantage, and uses no API key.
 """
@@ -32,7 +33,7 @@ sys.path.insert(0, os.getcwd())
 
 try:
     from models.mongo import get_collection, get_mongo_client
-    from models.utils import now_local
+    from models.utils import now_local, recent_pipeline_failures
     from models.constants import (
         STOCK_TICKERS,
         DAILY_METRICS_COLLECTION,
@@ -456,6 +457,11 @@ def logs_section(days):
         "scanned": True,
         "days": days,
         "files_scanned": len(files),
+        # Steps that exited non-zero (logs/pipeline_failures.jsonl)
+        "failed_steps": [
+            {"at": iso(f["at"]), "step": f["step"], "exit_code": f.get("exit_code")}
+            for f in recent_pipeline_failures(days=days)
+        ],
         "problems": [
             {"message": k, "count": n, "first_seen": first_seen[k]}
             for k, n in hits.most_common(15)
@@ -500,6 +506,8 @@ def main():
         "logs": logs_section(args.days),
     }
     if report["portfolio"]["dividend_cuts"] and overall == "OK":
+        report["overall"] = "WARN"
+    if report["logs"].get("failed_steps") and report["overall"] == "OK":
         report["overall"] = "WARN"
 
     print(json.dumps(report, indent=2 if args.pretty else None, default=str))
