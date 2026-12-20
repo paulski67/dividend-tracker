@@ -810,7 +810,7 @@ def render(data):
                 w("<td class='num muted'>not held</td><td></td><td></td>")
         w(f"<td class='warnings'>{_esc(', '.join(r['warnings'])) or '—'}</td></tr>")
     w("</table></div>")
-    w("<p class='legend'>● Healthy (80+) &nbsp; ▲ Caution &nbsp; ■ Warning · "
+    w("<p class='legend'>● Healthy (85+) &nbsp; ▲ Caution (70–84) &nbsp; ■ Warning (under 70) · "
       "Payout = dividends ÷ earnings; * REITs use dividends ÷ free cash flow · "
       "Chg = score change since last week · 52-wk range: dot = today's price "
       "between the year's low and high, % = below the high.")
