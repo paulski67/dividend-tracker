@@ -137,8 +137,67 @@ def get_dividend_growth_1y(ticker):
         float(latest.get("amount", 0)) /
         previous
     ) - 1
-    
-    
+
+
+# =========================================
+# Dividend Growth, year by year
+# =========================================
+# The same one-year comparison as get_dividend_growth_1y, stepped
+# back a year at a time from the latest payment: entry 0 is the
+# latest payment vs. a year before it (what the score uses), entry 1
+# the year before that, and so on. Stops at the first year with no
+# payment within 45 days of the date it needs.
+#
+# Returns fractions, newest year first (may be empty).
+
+def get_dividend_growth_by_year(ticker, years=5):
+
+    # 13 payments a year covers monthly payers, plus a year to compare against
+    dividends = get_recent_dividends(
+        ticker,
+        limit=13 * (years + 1)
+    )
+
+    if len(dividends) < 2:
+        return []
+
+    latest_date = dividends[0]["ex_dividend_date"]
+
+    def amount_near(target):
+        nearest = min(
+            dividends,
+            key=lambda d: abs((d["ex_dividend_date"] - target).days)
+        )
+        if abs((nearest["ex_dividend_date"] - target).days) > 45:
+            return None
+        return float(nearest.get("amount", 0))
+
+    growth = []
+    newer = float(dividends[0].get("amount", 0))
+
+    for k in range(1, years + 1):
+        older = amount_near(latest_date - timedelta(days=365 * k))
+        if older is None or older <= 0 or newer <= 0:
+            break
+        growth.append(newer / older - 1)
+        newer = older
+
+    return growth
+
+
+def slow_growth_streak(growth, min_growth):
+    """How many years in a row, newest first, growth stayed below min_growth."""
+
+    streak = 0
+
+    for g in growth:
+        if g >= min_growth:
+            break
+        streak += 1
+
+    return streak
+
+
 #---- presentation layer   
 def get_latest_ex_dividend_date(ticker):
 

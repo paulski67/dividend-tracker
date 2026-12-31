@@ -15,7 +15,8 @@ Read-only: it never writes to MongoDB and never calls Alpha Vantage.
 Sections:
   1. Action summary - cuts, status and score changes, new or cleared
      warnings, pipeline problems (stale data, or a step that exited with
-     an error: logs/pipeline_failures.jsonl), stale positions file.
+     an error: logs/pipeline_failures.jsonl), stale positions file,
+     dividend raises under min_dividend_growth several years running.
   2. Holdings - every watchlist ticker, worst score first.
   3. Payout calendar - ex-dividend and payment dates in the next 6 weeks.
   4. Sector allocation - each sector's share of the account against its
@@ -48,16 +49,24 @@ from models.constants import (
 )
 from models.mongo import get_collection
 from models.settings import (
+    get_min_dividend_growth,
     get_positions_dir,
     get_price_sheet_settings,
     get_report_dir,
     get_sector_settings,
 )
 from models.utils import now_local, recent_pipeline_failures, today_local
+from utilities.dividend_helper import get_dividend_growth_by_year, slow_growth_streak
 from utilities.logger import setup_logger
 
 CALENDAR_DAYS = 42
 OFF_HIGH_NOTE = 0.20   # mention a watchlist stock this far below its 52-week high
+# Mention a ticker whose raises stayed under [thresholds] min_dividend_growth
+# this many years in a row. The score only looks at the latest year, so a
+# run of token raises (3M's pattern before its 2024 cut) scores like one.
+SLOW_STREAK_NOTE = 2
+SLOW_STREAK_YEARS = 5   # how far back to look
+MIN_DIVIDEND_GROWTH = get_min_dividend_growth()
 POSITIONS_STALE_DAYS = 8   # a fresh export is saved every weekend
 # Written nightly by utilities.price_sheet (the Google Sheet of today's prices)
 PRICE_SHEET_STATUS = Path("logs/price_sheet_status.json")
@@ -97,6 +106,7 @@ def load_scores():
             continue
         cur = last_two[0]
         prev = last_two[1] if len(last_two) > 1 else {}
+        growth = get_dividend_growth_by_year(ticker, SLOW_STREAK_YEARS)
         warnings = cur.get("warnings", [])
         prev_warnings = prev.get("warnings", []) if prev else warnings
         score, prev_score = cur.get("score"), prev.get("score")
@@ -115,6 +125,8 @@ def load_scores():
             "payout_method": cur.get("payout_ratio_method"),
             "dividend_yield": cur.get("dividend_yield"),
             "beta": cur.get("beta"),
+            "growth_by_year": growth,
+            "slow_streak": slow_growth_streak(growth, MIN_DIVIDEND_GROWTH),
             "run_date": cur.get("run_date"),
             "error": cur.get("status") == "ERROR",
         })
@@ -427,6 +439,16 @@ def build_actions(scores, health, positions, unassigned, today):
                 "good",
                 f"<b>{t}</b> no longer flagged: "
                 + _esc(", ".join(r["cleared_warnings"])) + ".",
+            ))
+        streak = r["slow_streak"]
+        if streak >= SLOW_STREAK_NOTE:
+            raises = ", ".join(f"{g * 100:.1f}%" for g in r["growth_by_year"][:streak])
+            notes.append((
+                "warn",
+                f"<b>{t}</b> dividend raises have been under "
+                f"{MIN_DIVIDEND_GROWTH * 100:g}% for {streak} years running "
+                f"({raises}, newest first). The score counts only the latest "
+                f"year; token raises year after year can come before a cut.",
             ))
 
     for h in health:
@@ -808,7 +830,12 @@ def render(data):
                   f"<td class='rngcell'>{range_cell(h)}</td>")
             else:
                 w("<td class='num muted'>not held</td><td></td><td></td>")
-        w(f"<td class='warnings'>{_esc(', '.join(r['warnings'])) or '—'}</td></tr>")
+        labels = [
+            f"{x} ({r['slow_streak']} yrs running)"
+            if x == "Slow dividend growth" and r["slow_streak"] >= SLOW_STREAK_NOTE else x
+            for x in r["warnings"]
+        ]
+        w(f"<td class='warnings'>{_esc(', '.join(labels)) or '—'}</td></tr>")
     w("</table></div>")
     w("<p class='legend'>● Healthy (85+) &nbsp; ▲ Caution (70–84) &nbsp; ■ Warning (under 70) · "
       "Payout = dividends ÷ earnings; * REITs use dividends ÷ free cash flow · "
